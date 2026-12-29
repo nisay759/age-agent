@@ -69,7 +69,7 @@ Must items make the first release; Should items follow in 1.x; Could items wait 
 | ID | Requirement | Priority |
 | --- | --- | --- |
 | SET-1 | `age-agent setup <identity-file>…` asks the passphrase once, derives each identity's public recipient, and writes one `AGE-PLUGIN-AGENT-1…` stub per identity to `~/.config/age-agent/identities.txt`, each preceded by a `# recipient: age1…` comment | Must |
-| SET-2 | Setup records the mapping "stub reference → identity file" in `~/.config/age-agent/config.toml`. It never modifies or copies the at-rest identity file | Must |
+| SET-2 | Setup records the mapping "stub reference → identity file" in `~/.config/age-agent/config.toml`. It never modifies or copies the at-rest identity file. If a daemon is running and unlocked, setup then locks it, so that the next use loads the new identities; when that fails, setup warns and still succeeds. It never unlocks and never sends the daemon a passphrase | Must |
 | SET-3 | Several identity files, and several identities per file, are supported | Must |
 | SET-4 | `age-agent setup --print-env` prints the shell lines to add, e.g. `export PASSAGE_IDENTITIES_FILE=…` | Should |
 | UNL-1 | `age-agent unlock [--timeout DURATION]` prompts on the terminal and loads every configured identity file | Must |
@@ -166,11 +166,13 @@ Each message is a 4-byte big-endian length followed by a JSON object; binary fie
 | `unlock` | `passphrase`, `timeout_s`?, `epoch`? | `ok`, or error `bad_passphrase` / `no_identities` / `cancelled` |
 | `lock` | — | `ok` |
 | `stop` | — | `ok`, then the daemon locks and exits |
-| `unwrap` | `refs[]`, `stanzas[]` of `{type, args[], body}` for one file | `file_key`, or error `locked` / `no_match` / `malformed` |
+| `unwrap` | `refs[]`, `stanzas[]` of `{type, args[], body}` for one file | `file_key`, or error `locked` / `no_match` / `stale` / `malformed` |
 | `claim` | — | `ok`, or error `busy`. Grants the right to show the unlock prompt until this connection closes |
 | `wait` | `epoch`, `timeout_s`? (max 300) | `{changed, locked, epoch}` once the epoch moves past `epoch`, at the timeout, or, on a connection without the claim, once nobody holds it |
 
-Errors share one shape: `{"error": {"code": "locked", "message": "…"}}`. Besides the codes above, any request can fail with `version`, `bad_request` or `internal`. The plugin sends one `unwrap` per file index it received from age.
+Errors share one shape: `{"error": {"code": "locked", "message": "…"}}`. Besides the codes above, any request can fail with `version`, `bad_request` or `internal`. The plugin sends one `unwrap` per file index it received from age. Codes may be added without a version bump: a client shows the `message` of a code it does not know.
+
+**`stale`.** Replaces `no_match` when `refs` names an identity that the unlocked session does not hold and that `config.toml` has gained since the unlock (by the `refs` setup records). A lock and a new unlock load it. A reference that the config already listed at the unlock, or does not list, stays `no_match`. Clients stop at the first plugin error, so while a new stub is stale, a file for an older identity whose stub comes after it fails with the same message.
 
 **Lock epoch.** The daemon keeps a counter that every lock and every unlock increments; `lock` increments it even when already locked. `status` reports it and `prompting` says whether someone holds the claim. An `unlock` that carries an `epoch` fails with `cancelled` if the counter has moved since, so a passphrase typed before a lock cannot undo that lock.
 

@@ -217,6 +217,7 @@ fn setup(force: bool, print_env: bool, files: &[String]) -> Result<ExitCode> {
         }
         cfg.save()?;
         println!("wrote {} and {}", stubs_path.display(), config::config_path()?.display());
+        lock_running_agent();
     } else if !print_env {
         return Err("give at least one identity file".into());
     }
@@ -224,6 +225,26 @@ fn setup(force: bool, print_env: bool, files: &[String]) -> Result<ExitCode> {
         print_env_lines(&stubs_path);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// An unlocked daemon still serves the identities it loaded before `setup`. Locking it makes
+/// the next use load the new ones. A failure is only a warning: setup itself has succeeded.
+fn lock_running_agent() {
+    let lock = || -> std::result::Result<bool, client::Error> {
+        let mut conn = Connection::connect()?;
+        if conn.status()?.locked {
+            return Ok(false);
+        }
+        conn.lock().map(|()| true)
+    };
+    match lock() {
+        Ok(true) => println!("locked the running agent; it loads the new identities on next use"),
+        Ok(false) => {}
+        Err(client::Error::Io(e)) if no_daemon(&e) => {}
+        Err(e) => eprintln!(
+            "age-agent: warning: could not lock the running agent ({e}); run `age-agent lock` so that it loads the new identities"
+        ),
+    }
 }
 
 /// Asks the passphrase once for the first encrypted file and reuses it for the rest.

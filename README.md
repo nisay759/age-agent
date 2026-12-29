@@ -26,8 +26,11 @@ post-quantum type themselves: `age` 1.3 or newer, `rage` 0.13 or newer.
 After upgrading age-agent from a version without post-quantum support, run `age-agent stop`
 once so the old daemon exits. After adding a key to the identity file, run
 `age-agent setup --force <identity-file>…` with every file you use: each identity needs its own
-stub. Stubs already written for classic keys stay valid. Until a store is fully re-encrypted,
-keep the classic identity in the file.
+stub. If the agent is unlocked, `setup` locks it, so the next use prompts once and loads the new
+key. When the config gains an identity some other way, decrypting with it fails with "the agent
+was unlocked before this identity was added" until you run `age-agent lock`. Stubs already
+written for classic keys stay valid. Until a store is fully re-encrypted, keep the classic
+identity in the file.
 
 ## Windows
 

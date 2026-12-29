@@ -72,15 +72,11 @@ impl Env {
             PqIdentity { secret_key: id.to_string().expose_secret().to_owned(), recipient, stub }
         });
         let id_file = home.join("identities");
-        let e = Encryptor::with_user_passphrase(SecretString::from(PASSPHRASE.to_owned()));
-        let mut buf = Vec::new();
-        let mut w = e.wrap_output(&mut buf).unwrap();
-        w.write_all(format!("{secret_key}\n").as_bytes()).unwrap();
+        let mut text = format!("{secret_key}\n");
         if let Some(p) = &pq {
-            w.write_all(format!("# post-quantum\n{}\n", p.secret_key).as_bytes()).unwrap();
+            text += &format!("# post-quantum\n{}\n", p.secret_key);
         }
-        w.finish().unwrap();
-        fs::write(&id_file, buf).unwrap();
+        write_encrypted(&id_file, &text);
 
         let reference = stub::reference(&recipient.to_string());
         let pass_file = fixtures.join("pass.txt");
@@ -125,6 +121,11 @@ impl Env {
     /// The plugin identity file `setup` would have written.
     pub fn stubs_file(&self) -> PathBuf {
         self.cfg_home.join("age-agent/identities.txt")
+    }
+
+    /// Replaces the contents of the passphrase-encrypted identity file.
+    pub fn write_identities(&self, text: &str) {
+        write_encrypted(&self.home.join("identities"), text);
     }
 
     pub fn set_prompt_mode(&self, mode: &str) {
@@ -209,6 +210,15 @@ impl Env {
     pub fn ciphertext(&self, msg: &[u8]) -> Vec<u8> {
         encrypt_to(&self.recipient, msg)
     }
+}
+
+fn write_encrypted(path: &Path, text: &str) {
+    let e = Encryptor::with_user_passphrase(SecretString::from(PASSPHRASE.to_owned()));
+    let mut buf = Vec::new();
+    let mut w = e.wrap_output(&mut buf).unwrap();
+    w.write_all(text.as_bytes()).unwrap();
+    w.finish().unwrap();
+    fs::write(path, buf).unwrap();
 }
 
 pub fn encrypt_to(recipient: &dyn age::Recipient, msg: &[u8]) -> Vec<u8> {
