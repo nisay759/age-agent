@@ -1,11 +1,12 @@
 //! SEC-1 regression: after an unlock the only copy of a private key in this process's
 //! writable memory is the one inside the locked identity vector, and after a lock there is
-//! none, for both key types. An unwrap must leave no copy behind either. Runs the daemon's exact loading path on a worker thread (like a connection thread)
-//! and scans every private writable mapping through `/proc/self/mem`.
-#![cfg(target_os = "linux")]
+//! none, for both key types. An unwrap must leave no copy behind either. Runs the daemon's exact
+//! loading path on a worker thread (like a connection thread) and scans every private writable
+//! mapping, through `/proc/self/mem` on Linux and `VirtualQuery` on Windows.
+#![cfg(any(target_os = "linux", windows))]
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,40 +50,102 @@ const PASSPHRASE: &str = "memory-test-passphrase-3f9c";
 
 const CHUNK: usize = 1 << 20;
 
+/// This process's own memory, as the OS reports it.
+#[cfg(target_os = "linux")]
+struct Memory(fs::File);
+
+#[cfg(target_os = "linux")]
+impl Memory {
+    fn open() -> Self {
+        Self(fs::File::open("/proc/self/mem").unwrap())
+    }
+
+    /// Private writable mappings, without the main thread's stack.
+    fn regions(&self) -> Vec<(usize, usize)> {
+        let maps = fs::read_to_string("/proc/self/maps").unwrap();
+        let region = |line: &str| {
+            let mut it = line.split_whitespace();
+            let (range, perms) = (it.next().unwrap(), it.next().unwrap());
+            let name = it.nth(3).unwrap_or("");
+            if !perms.starts_with("rw") || perms.ends_with('s') || name == "[stack]" || name.starts_with("[v") {
+                return None;
+            }
+            let (a, b) = range.split_once('-').unwrap();
+            Some((usize::from_str_radix(a, 16).unwrap(), usize::from_str_radix(b, 16).unwrap()))
+        };
+        maps.lines().filter_map(region).collect()
+    }
+
+    fn read(&mut self, pos: usize, buf: &mut [u8]) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        self.0.seek(SeekFrom::Start(pos as u64)).is_ok() && self.0.read_exact(buf).is_ok()
+    }
+}
+
+#[cfg(windows)]
+struct Memory;
+
+#[cfg(windows)]
+impl Memory {
+    fn open() -> Self {
+        Self
+    }
+
+    /// Committed, writable, unshared regions: heaps, every thread's stack and writable image
+    /// sections. Guard pages cannot be read and hold nothing yet.
+    fn regions(&self) -> Vec<(usize, usize)> {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
+            PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
+        };
+        const WRITABLE: u32 = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        let (mut out, mut pos) = (Vec::new(), 0usize);
+        loop {
+            // SAFETY: plain data, valid when zeroed; VirtualQuery accepts any address.
+            let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            if unsafe { VirtualQuery(pos as *const _, &mut m, size_of_val(&m)) } == 0 {
+                return out; // past the last user-mode address
+            }
+            let (start, end) = (m.BaseAddress as usize, m.BaseAddress as usize + m.RegionSize);
+            if m.State == MEM_COMMIT && m.Type != MEM_MAPPED && m.Protect & WRITABLE != 0 && m.Protect & PAGE_GUARD == 0 {
+                out.push((start, end));
+            }
+            pos = end;
+        }
+    }
+
+    fn read(&mut self, pos: usize, buf: &mut [u8]) -> bool {
+        use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: `buf` is valid for its length; an unreadable source fails instead of faulting.
+        unsafe { ReadProcessMemory(GetCurrentProcess(), pos as *const _, buf.as_mut_ptr().cast(), buf.len(), std::ptr::null_mut()) != 0 }
+    }
+}
+
 struct Scanner {
     buf: Vec<u8>,
-    mem: fs::File,
+    mem: Memory,
 }
 
 impl Scanner {
     fn new() -> Self {
-        Self { buf: vec![0; CHUNK], mem: fs::File::open("/proc/self/mem").unwrap() }
+        Self { buf: vec![0; CHUNK], mem: Memory::open() }
     }
 
     /// Addresses of each needle in every private writable mapping: heap, anonymous arenas and
-    /// worker-thread stacks. The main thread's stack (this harness's frames) and the scan
-    /// buffer itself are left out. One pass for all needles.
+    /// worker-thread stacks. The scan buffer itself is left out. One pass for all needles.
     fn find<const N: usize>(&mut self, needles: [&[u8]; N]) -> [Vec<usize>; N] {
-        let maps = fs::read_to_string("/proc/self/maps").unwrap();
         let buf_start = self.buf.as_ptr() as usize;
         let buf_end = buf_start + self.buf.len();
         let overlap = needles.iter().map(|n| n.len()).max().unwrap() - 1;
         let mut first = [false; 256];
         needles.iter().for_each(|n| first[n[0] as usize] = true);
         let mut hits = [const { Vec::new() }; N];
-        for line in maps.lines() {
-            let mut it = line.split_whitespace();
-            let (range, perms) = (it.next().unwrap(), it.next().unwrap());
-            let name = it.nth(3).unwrap_or("");
-            if !perms.starts_with("rw") || perms.ends_with('s') || name == "[stack]" || name.starts_with("[v") {
-                continue;
-            }
-            let (a, b) = range.split_once('-').unwrap();
-            let (start, end) = (usize::from_str_radix(a, 16).unwrap(), usize::from_str_radix(b, 16).unwrap());
+        for (start, end) in self.mem.regions() {
             let (mut pos, mut carry) = (start, 0usize);
             while pos < end {
                 let n = (end - pos).min(CHUNK - carry);
-                if self.mem.seek(SeekFrom::Start(pos as u64)).is_err() || self.mem.read_exact(&mut self.buf[carry..carry + n]).is_err() {
+                if !self.mem.read(pos, &mut self.buf[carry..carry + n]) {
                     break; // a guard page or an unreadable mapping
                 }
                 let (filled, base) = (carry + n, pos - carry);

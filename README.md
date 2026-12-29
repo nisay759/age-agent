@@ -70,8 +70,8 @@ cargo +nightly fuzz run stub  -- -max_total_time=300
 - Linux complete (M1, M2), tested against `age` 1.3.2 and 1.4.0, `rage` 0.13.0 and `passage`,
   with classic X25519 and post-quantum `mlkem768x25519` keys.
 - Windows (M3): named pipe with SID and squatting checks, native credential prompt, session-lock,
-  suspend and log-off auto-lock, detached auto-start. Tested on Windows 11 against `age` 1.3.2
-  and the `age` crate's plugin client.
+  suspend and log-off auto-lock, detached auto-start. Tested on Windows 11 against `age` 1.3.2,
+  `rage` 0.13.0 and the `age` crate's plugin client, with classic and post-quantum keys.
 - Not yet implemented: macOS, confirm-each-use, logging, CI.
 
 The design is in `docs/SPEC.md`.
