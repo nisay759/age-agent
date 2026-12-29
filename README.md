@@ -80,6 +80,8 @@ cargo +nightly fuzz run stub  -- -max_total_time=300
 - Windows (M3): named pipe with SID and squatting checks, native credential prompt, session-lock,
   suspend and log-off auto-lock, detached auto-start. Tested on Windows 11 against `age` 1.3.2,
   `rage` 0.13.0 and the `age` crate's plugin client, with classic and post-quantum keys.
+- Adding identities while the agent is unlocked (`setup` locks it; otherwise a clear "run
+  `age-agent lock`" error) is tested on Linux and Windows.
 - Not yet implemented: macOS, confirm-each-use, logging, CI.
 
 The design is in `docs/SPEC.md`.
