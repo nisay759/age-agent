@@ -554,3 +554,50 @@ fn setup_writes_a_stub_per_identity_of_either_kind() {
     let file = env.encrypted_to("after-setup", &[env.pq.to_string()], "set up");
     assert_eq!(ok_stdout(env.decrypt(&file)), "set up");
 }
+
+/// SET-2 over the pipe: `setup` locks an unlocked agent so that it loads new identities, and
+/// leaves an absent or locked one alone. An identity the config gained any other way is `stale`.
+#[test]
+fn identities_added_while_unlocked() {
+    const LOCKED_LINE: &str = "locked the running agent";
+    let env = Env::new("stale");
+    let plain = env.root.join("home").join("plain-identities");
+    let setup = |instance: &str, text: &str| {
+        fs::write(&plain, text).unwrap();
+        let mut c = env.command(AGE_AGENT);
+        c.args(["setup", "--force"]).arg(&plain).env("AGE_AGENT_INSTANCE", instance).stdin(Stdio::null());
+        let out = c.output().unwrap();
+        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+        ok_stdout(out).contains(LOCKED_LINE)
+    };
+    let new_key = |text: &str| {
+        let id = pq::Identity::generate();
+        (id.to_public().to_string(), format!("{text}{}\n", id.to_string().expose_secret()))
+    };
+
+    assert!(!setup(&env.instance, &env.secrets), "no daemon to lock");
+    assert!(Connection::connect_to(env.pipe.clone()).is_err(), "setup must not start a daemon");
+    let _d = env.spawn_daemon();
+    assert!(!setup(&env.instance, &env.secrets), "already locked");
+
+    env.unlock();
+    let (first, text) = new_key(&env.secrets);
+    assert!(setup(&env.instance, &text));
+    assert!(env.locked());
+    env.unlock();
+    let file = env.encrypted_to("first", &[first], "first");
+    assert_eq!(ok_stdout(env.decrypt(&file)), "first");
+
+    // Under another instance name, setup updates the config without reaching our daemon.
+    let (second, text) = new_key(&text);
+    assert!(!setup(&format!("{}-other", env.instance), &text));
+    let file = env.encrypted_to("second", &[second], "second");
+    let out = env.decrypt(&file);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success() && err.contains("unlocked before this identity was added; run `age-agent lock`"), "{err}");
+    assert_eq!(env.prompts(), 0);
+    // The advice in the message works: one prompt, then the new identity is there.
+    assert!(env.command(AGE_AGENT).arg("lock").status().unwrap().success());
+    assert_eq!(ok_stdout(env.decrypt(&file)), "second");
+    assert_eq!(env.prompts(), 1);
+}
