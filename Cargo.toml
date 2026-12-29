@@ -36,7 +36,7 @@ zeroize = { version = "1", features = ["serde"] }
 futures-lite = "2.6.1"
 libc = "0.2"
 signal-hook = "0.3"
-zbus = "6.2.1"
+zbus = "6.9"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
