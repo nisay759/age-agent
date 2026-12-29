@@ -230,7 +230,9 @@ pub fn encrypt_to(recipient: &dyn age::Recipient, msg: &[u8]) -> Vec<u8> {
     buf
 }
 
-/// Whether a client is installed; tests that need it skip otherwise.
+/// Whether a client is installed; tests that need it skip otherwise. With
+/// `AGE_AGENT_REQUIRE_CLIENTS=1` a missing client is a failure, so that a green run is known to
+/// have exercised the real clients.
 pub fn have(bin: &str) -> bool {
     let found = Command::new("sh")
         .args(["-c", &format!("command -v {bin}")])
@@ -238,6 +240,8 @@ pub fn have(bin: &str) -> bool {
         .status()
         .is_ok_and(|s| s.success());
     if !found {
+        let required = std::env::var_os("AGE_AGENT_REQUIRE_CLIENTS").is_some_and(|v| !v.is_empty() && v != "0");
+        assert!(!required, "{bin} is not installed, and AGE_AGENT_REQUIRE_CLIENTS is set");
         eprintln!("SKIPPED: {bin} not installed");
     }
     found

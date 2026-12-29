@@ -52,6 +52,11 @@ Same commands; the config lives in `%APPDATA%\age-agent\` and the agent listens 
 Windows tests use). On Windows, `AGE_AGENT_TEST_CLIENT=<path to age.exe>` runs the integration
 tests through the official `age` client instead of the `age` crate.
 
+On Linux, tests that need a program that is not installed (`age`, `rage`, `passage`, and `python3`
+for a pseudo-terminal) are skipped with a note that only `--nocapture` shows. Set
+`AGE_AGENT_REQUIRE_CLIENTS=1` to make them fail instead; use it for any run that is meant to vouch
+for a release.
+
 ## Auditing
 
 `cargo audit` runs against `Cargo.lock`; `.cargo/audit.toml` lists the advisories that are
