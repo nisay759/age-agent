@@ -6,7 +6,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use std::thread;
 
-use age::Identity;
+use age::{DecryptError, Identity};
+use age_core::format::{FileKey, Stanza};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
@@ -246,7 +247,7 @@ impl Daemon {
         let mut parsed = Vec::with_capacity(stanzas.len());
         for s in stanzas {
             match B64.decode(&s.body) {
-                Ok(body) => parsed.push(age_core::format::Stanza { tag: s.kind.clone(), args: s.args.clone(), body }),
+                Ok(body) => parsed.push(Stanza { tag: s.kind.clone(), args: s.args.clone(), body }),
                 Err(_) => return Response::error("malformed", "stanza body is not base64"),
             }
         }
@@ -256,19 +257,18 @@ impl Daemon {
         let Some(session) = inner.session.as_mut() else {
             return Response::error("locked", "the agent is locked");
         };
-        // DEC-2: only identities named by the caller's stubs are tried.
-        for loaded in session.identities.iter().filter(|i| wanted.contains(&i.reference)) {
-            match loaded.identity.unwrap_stanzas(&parsed) {
-                None => {}
-                Some(Ok(key)) => {
-                    session.last_used = now;
-                    let key = Zeroizing::new(B64.encode(key.expose_secret()));
-                    return Response::FileKey { file_key: key };
-                }
-                Some(Err(e)) => return Response::error("malformed", e.to_string()),
+        let result = try_identities(&session.identities, &wanted, &parsed);
+        // A PQ unwrap expands the seed into the ML-KEM and X25519 private keys on the stack,
+        // and this thread may then sit idle for as long as the client stays connected (SEC-1).
+        sys::stack_zero();
+        match result {
+            None => Response::error("no_match", "no loaded identity unwraps these stanzas"),
+            Some(Ok(key)) => {
+                session.last_used = now;
+                Response::FileKey { file_key: Zeroizing::new(B64.encode(key.expose_secret())) }
             }
+            Some(Err(e)) => Response::error("malformed", e.to_string()),
         }
-        Response::error("no_match", "no loaded identity unwraps these stanzas")
     }
 
     /// LCK-4: wipe, remove the socket, exit.
@@ -332,6 +332,14 @@ impl Daemon {
             protocol::write_frame(stream, &out)?;
         }
     }
+}
+
+/// DEC-2: only identities named by the caller's stubs are tried; the first one that unwraps a
+/// stanza, or finds a malformed one of its own type, decides. Never inlined, so that the
+/// caller's `stack_zero` covers its frame.
+#[inline(never)]
+fn try_identities(identities: &[Loaded], wanted: &[stub::Ref], stanzas: &[Stanza]) -> Option<Result<FileKey, DecryptError>> {
+    identities.iter().filter(|i| wanted.contains(&i.reference)).find_map(|i| i.identity.unwrap_stanzas(stanzas))
 }
 
 /// Exits cleanly on SIGTERM, SIGINT (LCK-4); SIGHUP is ignored.

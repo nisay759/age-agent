@@ -2,6 +2,7 @@
 //! `examples/age_decrypt` (the `age` crate's plugin client, no terminal, like a GUI) with
 //! `examples/fake_pinentry`. Each test runs its own agent through `AGE_AGENT_INSTANCE`.
 #![cfg(windows)]
+#![allow(deprecated)] // classic X25519 recipients must keep working
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};

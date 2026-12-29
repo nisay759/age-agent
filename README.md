@@ -17,6 +17,18 @@ from your idle/lock hook; the daemon only auto-locks on D-Bus signals (logind, S
 The socket lives under `$XDG_RUNTIME_DIR`, which must be set (it is in any logind or systemd
 user session); there is deliberately no `/tmp` fallback.
 
+## Post-quantum keys
+
+An identity file may mix classic (`AGE-SECRET-KEY-1…`) and post-quantum
+(`AGE-SECRET-KEY-PQ-1…`, ML-KEM-768 + X25519) identities, one per line. Clients must know the
+post-quantum type themselves: `age` 1.3 or newer, `rage` 0.13 or newer.
+
+After upgrading age-agent from a version without post-quantum support, run `age-agent stop`
+once so the old daemon exits. After adding a key to the identity file, run
+`age-agent setup --force <identity-file>…` with every file you use: each identity needs its own
+stub. Stubs already written for classic keys stay valid. Until a store is fully re-encrypted,
+keep the classic identity in the file.
+
 ## Windows
 
 Same commands; the config lives in `%APPDATA%\age-agent\` and the agent listens on
@@ -55,10 +67,11 @@ cargo +nightly fuzz run stub  -- -max_total_time=300
 
 ## Status
 
-- Linux complete (M1, M2), tested against `age`, `rage` and `passage`.
+- Linux complete (M1, M2), tested against `age` 1.3.2 and 1.4.0, `rage` 0.13.0 and `passage`,
+  with classic X25519 and post-quantum `mlkem768x25519` keys.
 - Windows (M3): named pipe with SID and squatting checks, native credential prompt, session-lock,
   suspend and log-off auto-lock, detached auto-start. Tested on Windows 11 against `age` 1.3.2
   and the `age` crate's plugin client.
-- Not yet implemented: macOS, mlkem768x25519, confirm-each-use, logging, CI.
+- Not yet implemented: macOS, confirm-each-use, logging, CI.
 
 The design is in `docs/SPEC.md`.

@@ -82,7 +82,7 @@ Must items make the first release; Should items follow in 1.x; Could items wait 
 | LCK-3 | Auto-lock on screen lock and on suspend or hibernate (see Platform support). `mlock` does not keep pages out of the hibernation image, so on Linux the daemon holds a logind *delay* inhibitor for sleep: the wipe is guaranteed to finish before the system sleeps, and the inhibitor is released right after it and taken again on resume | Must on Linux and Windows, Should on macOS |
 | LCK-4 | Daemon exit (stop, logout, crash handler) zeroizes identities first | Must |
 | STA-1 | `age-agent status` prints locked/unlocked, loaded recipients and time left; `--json` for rofi-passage and the GUI. Exit code 0 unlocked, 1 locked, 2 no daemon | Must |
-| DEC-1 | Unwrap `X25519` and `mlkem768x25519` stanzas with loaded identities (mlkem768x25519 is Should: only once the Rust age crate supports post-quantum identities); ignore unknown stanza types and report malformed known ones, as the plugin spec requires | Must |
+| DEC-1 | Unwrap `X25519` stanzas with loaded classic identities and `mlkem768x25519` stanzas with loaded post-quantum ones; ignore unknown stanza types and report malformed known ones, as the plugin spec requires | Must |
 | DEC-2 | Only identities named by the stubs passed to `add-identity` are tried, so a client's identity file selects which identities serve it. This is scoping, not authorization: a reference is a hash of the public recipient and `status` lists every loaded recipient, so any same-user client can name any loaded identity (see the threat model) | Must |
 | DEC-3 | The socket returns file keys only. No request exports an identity or a passphrase | Must |
 | DEC-4 | Optional confirm-each-use mode, like `ssh-add -c`: every unwrap request shows a pinentry confirm naming the requesting program | Could |
@@ -105,12 +105,12 @@ The agent narrows what a same-user attacker can take from "the key" to "decrypti
 
 | ID | Requirement |
 | --- | --- |
-| SEC-1 | Identities live in locked memory (`mlock` / `VirtualLock` on their allocation) and are zeroized on lock, timeout and exit (`zeroize` + `secrecy` crates). The allocation is sized once and never grown, shrunk or moved, since a reallocation would leave an unzeroized copy outside the locked region; the stack used while parsing is scrubbed afterwards. Transient plaintext, such as the decrypted identity file while it is parsed, is zeroized but not locked. `mlockall` is not used: it breaks thread creation under the default `RLIMIT_MEMLOCK`. `status` reports `memory_locked` so a daemon that could not lock memory is noticed |
+| SEC-1 | Identities live in locked memory (`mlock` / `VirtualLock` on their allocation) and are zeroized on lock, timeout and exit (`zeroize` + `secrecy` crates). The allocation is sized once and never grown, shrunk or moved, since a reallocation would leave an unzeroized copy outside the locked region; the stack used while parsing, and while unwrapping (a post-quantum unwrap re-derives the ML-KEM and X25519 private keys from the stored seed), is scrubbed afterwards. Transient plaintext, such as the decrypted identity file while it is parsed, is zeroized but not locked. `mlockall` is not used: it breaks thread creation under the default `RLIMIT_MEMLOCK`. `status` reports `memory_locked` so a daemon that could not lock memory is noticed |
 | SEC-2 | Core dumps and crash dumps are disabled where the OS allows (`PR_SET_DUMPABLE 0` and `RLIMIT_CORE 0` on Linux) for all three programs: the daemon holds the identities, the plugin holds the passphrase it collects and the file keys, and the CLI holds the passphrase (`unlock`) or the decrypted identity (`setup`) |
 | SEC-3 | The passphrase is never accepted through argv, environment variables or files. It is zeroized right after the scrypt work |
 | SEC-4 | Linux and macOS socket: `$XDG_RUNTIME_DIR/age-agent/agent.sock` (macOS: per-user temp dir), parent dir `0700`. On Linux there is no fallback when `XDG_RUNTIME_DIR` is unset: a directory under the shared `/tmp` could be created first by another user, who could then keep the agent from starting. The daemon checks the peer UID (`SO_PEERCRED` / `getpeereid`) on every connection |
 | SEC-5 | Windows pipe: `\\.\pipe\age-agent-<user SID>`, created with `FILE_FLAG_FIRST_PIPE_INSTANCE` and `PIPE_REJECT_REMOTE_CLIENTS`, DACL limited to the user's SID. The daemon checks the client process token; the client checks the server process owner before sending anything |
-| SEC-6 | Socket protocol: length-prefixed messages, 64 KiB maximum, a version field, strict parsing, unknown requests rejected |
+| SEC-6 | Socket protocol: length-prefixed messages, 64 KiB maximum, a version field, strict parsing, unknown requests rejected. An `mlkem768x25519` stanza takes about 1.6 KB, so a file can have about 40 post-quantum recipients; a status reply fits about 33 loaded post-quantum identities |
 | SEC-7 | No network sockets and no outbound connections, ever |
 | SEC-8 | The pinentry program comes from the config file as an absolute path, never from the client's environment. When unset, only fixed system paths are searched (`/usr/bin/pinentry`, `/usr/local/bin/pinentry`, `/opt/homebrew/bin/pinentry`, `/usr/bin/pinentry-mac`), never `PATH` |
 | SEC-9 | `unsafe` code only for the OS calls in SEC-1, SEC-2, SEC-4 and SEC-5, isolated in one module with tests |
@@ -223,8 +223,8 @@ Rust for everything, so the daemon, plugin and CLI share one crate and one audit
 | Need | Choice |
 | --- | --- |
 | Language | Rust stable, edition 2024; two binaries (`age-agent`, `age-plugin-agent`) from one workspace |
-| age primitives | [`age`](https://docs.rs/age) crate: scrypt-encrypted identity files, `x25519::Identity` stanza unwrapping |
-| Plugin protocol | [`age-plugin`](https://docs.rs/age-plugin) 0.7: `IdentityPluginV1` (`add_identity`, `unwrap_file_keys`) and its `request_secret` / `confirm` callbacks |
+| age primitives | [`age`](https://docs.rs/age) crate: scrypt-encrypted identity files, `x25519::Identity` and `pq::Identity` stanza unwrapping |
+| Plugin protocol | [`age-plugin`](https://docs.rs/age-plugin) 0.8: `IdentityPluginV1` (`add_identity`, `unwrap_file_keys`) and its `request_secret` / `confirm` callbacks |
 | Concurrency | OS threads and blocking I/O, one thread per connection; no async runtime of our own |
 | Secrets in memory | `secrecy`, `zeroize`; direct `mlock` / `VirtualLock` calls |
 | Lock events | `zbus` (logind, ScreenSaver) on Linux; `windows` crate (WTS, power, CredUI, pipe security) on Windows; `objc2` on macOS. zbus 6 has no blocking API and pulls in tokio (~20 crates); a hand-written D-Bus match would remove them |
@@ -263,7 +263,7 @@ Linux first, because that is where every assumption below gets validated; Window
 **Open questions**
 
 - [x] When the client has no terminal (rofi, a GUI), does `request-secret` fail fast in `age`, `rage` and the Go library, so the plugin can fall back to pinentry, or does it hang? **Answer:** it fails fast: `age` 1.2.1 and `rage` 0.12.1 refuse in under 0.1 s (`tests/clients.rs`), and the Go library behaves like the age CLI built on it. No detection rule is needed: in `mode = "auto"` the plugin always tries `request-secret` first and falls back to pinentry; `terminal` and `pinentry` force one path.
-- [ ] When does the Rust `age` crate support `mlkem768x25519` identities? Until then, post-quantum identities are not cached.
+- [x] When does the Rust `age` crate support `mlkem768x25519` identities? **Answer:** from 0.13.0 (`age::pq`). Post-quantum identities are cached like classic ones.
 - [x] While one client waits on an unlock prompt, should other clients' requests queue behind it or fail with `locked`? **Answer:** they queue, through `claim` and `wait` (see Prompt coordination). Six concurrent decryptions produce one prompt.
 - [ ] Is the `age-plugin-agent` name free on crates.io and in the age plugin ecosystem?
 - [ ] Should `setup` also offer to re-encrypt the identity file with a new passphrase, or stay strictly read-only (current choice: read-only)?

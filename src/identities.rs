@@ -4,8 +4,10 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::str::FromStr;
 
+use age::DecryptError;
 use age::secrecy::{ExposeSecret, SecretString};
-use age::{Decryptor, x25519};
+use age::{Decryptor, pq, x25519};
+use age_core::format::{FileKey, Stanza};
 use zeroize::Zeroizing;
 
 use crate::stub::{self, Ref};
@@ -13,10 +15,58 @@ use crate::stub::{self, Ref};
 const ENCRYPTED_MAGIC: &[u8] = b"age-encryption.org/";
 const ARMOR_MAGIC: &[u8] = b"-----BEGIN AGE ENCRYPTED FILE";
 
+/// A software identity the agent can hold. Both key types keep their secret (32 bytes) inline
+/// and wipe it on drop; the PQ one also points to its public key on the heap. Never box a
+/// variant: its secret would leave the region the daemon locks (SEC-1, `tests/memory.rs`).
+pub enum Identity {
+    X25519(x25519::Identity),
+    Pq(pq::Identity),
+}
+
+impl Identity {
+    /// Errors name the kind of line and never quote it: it may hold a secret.
+    fn parse(line: &str) -> Result<Self, String> {
+        let is = |prefix: &str| line.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix));
+        if is("AGE-SECRET-KEY-PQ-1") {
+            pq::Identity::from_str(line).map(Self::Pq).map_err(|e| format!("invalid AGE-SECRET-KEY-PQ-1 identity: {e}"))
+        } else if is("AGE-SECRET-KEY-1") {
+            x25519::Identity::from_str(line).map(Self::X25519).map_err(|e| format!("invalid AGE-SECRET-KEY-1 identity: {e}"))
+        } else if is("AGE-PLUGIN-") {
+            Err("unsupported identity: AGE-PLUGIN- (plugin identities cannot be cached)".into())
+        } else if is("AGE-SECRET-KEY-") {
+            Err("unsupported identity: unknown AGE-SECRET-KEY- type".into())
+        } else if is("-----BEGIN ") {
+            Err("unsupported identity: PEM or SSH key".into())
+        } else if is("age1") {
+            Err("not an identity: age1 recipient".into())
+        } else {
+            Err("not an age identity".into())
+        }
+    }
+
+    fn recipient(&self) -> String {
+        match self {
+            Self::X25519(i) => i.to_public().to_string(),
+            Self::Pq(i) => i.to_public().to_string(),
+        }
+    }
+}
+
+/// DEC-1: each key type answers only its own stanza type (`X25519`, `mlkem768x25519`) and
+/// returns `None` for any other, or an error when a stanza of its own type is malformed.
+impl age::Identity for Identity {
+    fn unwrap_stanza(&self, stanza: &Stanza) -> Option<Result<FileKey, DecryptError>> {
+        match self {
+            Self::X25519(i) => i.unwrap_stanza(stanza),
+            Self::Pq(i) => i.unwrap_stanza(stanza),
+        }
+    }
+}
+
 pub struct Loaded {
     pub reference: Ref,
     pub recipient: String,
-    pub identity: x25519::Identity,
+    pub identity: Identity,
 }
 
 #[derive(Debug)]
@@ -70,8 +120,10 @@ pub fn read(path: &Path, passphrase: Option<&SecretString>) -> Result<Plaintext,
     Ok(out)
 }
 
-fn identity_lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
-    text.split(|&b| b == b'\n').map(|l| l.trim_ascii()).filter(|l| !l.is_empty() && !l.starts_with(b"#"))
+/// Identity lines with their 1-based line numbers.
+fn identity_lines(text: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
+    let lines = text.split(|&b| b == b'\n').map(|l| l.trim_ascii());
+    (1..).zip(lines).filter(|(_, l)| !l.is_empty() && !l.starts_with(b"#"))
 }
 
 /// How many identities `parse_into` would push for this text.
@@ -81,12 +133,16 @@ pub fn count(text: &[u8]) -> usize {
 
 /// Parses every identity line into `out`. The caller sizes `out` with `count` first: a
 /// reallocation would move the identities and leave an unzeroized copy in the freed buffer.
+/// Never inlined: its frame holds each identity before the push, and only frames below the
+/// caller of `stack_zero` are scrubbed.
+#[inline(never)]
 pub fn parse_into(text: &[u8], out: &mut Vec<Loaded>) -> io::Result<()> {
-    let bad = |e: &dyn std::fmt::Display| io::Error::new(io::ErrorKind::InvalidData, format!("unsupported identity line: {e}"));
-    for line in identity_lines(text) {
-        let line = std::str::from_utf8(line).map_err(|e| bad(&e))?;
-        let identity = x25519::Identity::from_str(line).map_err(|e| bad(&e))?;
-        let recipient = identity.to_public().to_string();
+    for (n, line) in identity_lines(text) {
+        let identity = std::str::from_utf8(line)
+            .map_err(|_| "not an age identity".to_string())
+            .and_then(Identity::parse)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("line {n}: {e}")))?;
+        let recipient = identity.recipient();
         out.push(Loaded { reference: stub::reference(&recipient), recipient, identity });
     }
     Ok(())
@@ -126,6 +182,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // classic identities must keep working
     fn plain_and_encrypted() {
         let id = x25519::Identity::generate();
         let secret = id.to_string();
@@ -159,15 +216,104 @@ mod tests {
         let _ = std::fs::remove_file(enc);
     }
 
+    /// The same fixed test identity as in `tests/memory.rs`.
+    const CLASSIC: &str = "AGE-SECRET-KEY-12PU633A3M9LCHAHEGN29MAS0AVFXT74CW0E2QKPQPVE0Y7PQCP7QT65ZWP";
+
+    fn parse(text: &str) -> io::Result<Vec<Loaded>> {
+        let n = count(text.as_bytes());
+        let mut out = Vec::with_capacity(n);
+        parse_into(text.as_bytes(), &mut out)?;
+        assert_eq!((out.len(), out.capacity()), (n, n), "sized once, never grown (SEC-1)");
+        Ok(out)
+    }
+
     #[test]
-    fn count_matches_parse() {
-        let a = x25519::Identity::generate().to_string();
-        let b = x25519::Identity::generate().to_string();
-        let text = format!("# c\n\n  {}\r\n{}\n# tail", a.expose_secret(), b.expose_secret());
-        assert_eq!(count(text.as_bytes()), 2);
-        let mut out = Vec::with_capacity(count(text.as_bytes()));
-        parse_into(text.as_bytes(), &mut out).unwrap();
-        assert_eq!(out.len(), 2);
-        assert!(parse_into(b"AGE-SECRET-KEY-1NOPE\n", &mut out).is_err());
+    fn classic_pq_and_mixed_files() {
+        let pq = pq::Identity::generate();
+        let (secret, recipient) = (pq.to_string(), pq.to_public().to_string());
+        let pq_line = secret.expose_secret();
+        assert!(pq_line.starts_with("AGE-SECRET-KEY-PQ-1") && recipient.starts_with("age1pq1"));
+
+        let only_classic = parse(&format!("# c\n\n  {CLASSIC}\r\n# tail")).unwrap();
+        assert!(matches!(only_classic[..], [Loaded { identity: Identity::X25519(_), .. }]));
+        let only_pq = parse(&format!("{pq_line}\n")).unwrap();
+        assert!(matches!(only_pq[..], [Loaded { identity: Identity::Pq(_), .. }]));
+        assert_eq!(only_pq[0].recipient, recipient);
+
+        let mixed = parse(&format!("# public key: {recipient}\n{pq_line}\n# old\n{CLASSIC}\n")).unwrap();
+        assert!(matches!(mixed[0].identity, Identity::Pq(_)));
+        assert!(matches!(mixed[1].identity, Identity::X25519(_)));
+        for l in &mixed {
+            assert_eq!(l.reference, stub::reference(&l.recipient));
+            assert_eq!(stub::decode(&stub::encode(&l.reference)), Ok(l.reference));
+        }
+        assert_eq!(mixed[1].recipient, only_classic[0].recipient);
+    }
+
+    /// Every rejected line is named by kind and number, and never quoted.
+    #[test]
+    fn bad_lines_are_named_not_quoted() {
+        let pq = pq::Identity::generate().to_string();
+        let mut typo = pq.expose_secret().to_owned();
+        let last = if typo.ends_with('Q') { "P" } else { "Q" };
+        typo.replace_range(typo.len() - 1.., last);
+        for (line, kind) in [
+            ("AGE-SECRET-KEY-PQ-1NOPESECRET", "invalid AGE-SECRET-KEY-PQ-1 identity"),
+            (typo.as_str(), "invalid AGE-SECRET-KEY-PQ-1 identity"),
+            ("AGE-SECRET-KEY-1NOPESECRET", "invalid AGE-SECRET-KEY-1 identity"),
+            ("AGE-SECRET-KEY-NEW-1NOPESECRET", "unknown AGE-SECRET-KEY- type"),
+            ("AGE-PLUGIN-YUBIKEY-1NOPESECRET", "AGE-PLUGIN-"),
+            ("-----BEGIN OPENSSH PRIVATE KEY-----", "PEM or SSH key"),
+            ("age1nopesecret", "age1 recipient"),
+            ("NOPESECRET", "not an age identity"),
+            ("é\u{fffd}NOPESECRET", "not an age identity"),
+        ] {
+            let e = parse(&format!("# comment\n{CLASSIC}\n{line}\n")).err().expect(line).to_string();
+            assert!(e.starts_with("line 3: ") && e.contains(kind), "{e}");
+            assert!(!e.to_uppercase().contains("NOPESECRET") && !e.contains(line), "{e}");
+        }
+        assert!(parse_into(b"\xff\xfe\n", &mut Vec::new()).is_err());
+    }
+
+    /// DEC-1: stanzas go to identities of their own type only.
+    #[test]
+    fn unwrap_dispatches_on_the_stanza_type() {
+        use age::{Identity as _, Recipient as _};
+        let pq = pq::Identity::generate();
+        let ids = parse(&format!("{CLASSIC}\n{}\n", pq.to_string().expose_secret())).unwrap();
+        let (classic, post) = (&ids[0].identity, &ids[1].identity);
+        let key = FileKey::new(Box::new([9; 16]));
+        let Identity::X25519(c) = classic else { panic!() };
+        let for_classic = c.to_public().wrap_file_key(&key).unwrap().0;
+        let for_pq = pq.to_public().wrap_file_key(&key).unwrap().0;
+        assert_eq!((for_classic[0].tag.as_str(), for_pq[0].tag.as_str()), ("X25519", "mlkem768x25519"));
+
+        let opens = |id: &Identity, s: &[Stanza]| id.unwrap_stanzas(s).map(|r| *r.unwrap().expose_secret());
+        assert_eq!(opens(classic, &for_classic), Some([9; 16]));
+        assert_eq!(opens(post, &for_pq), Some([9; 16]));
+        assert_eq!(opens(classic, &for_pq), None);
+        assert_eq!(opens(post, &for_classic), None);
+
+        // The right stanza is found among others, in any order; another key's stanza is skipped.
+        let other = pq::Identity::generate().to_public().wrap_file_key(&key).unwrap().0;
+        let grease = [Stanza { tag: "x-grease".into(), args: vec![], body: vec![1] }];
+        let header = |parts: &[&[Stanza]]| -> Vec<Stanza> {
+            let copy = |s: &Stanza| Stanza { tag: s.tag.clone(), args: s.args.clone(), body: s.body.clone() };
+            parts.iter().copied().flatten().map(copy).collect()
+        };
+        let all = header(&[&grease, &other, &for_classic, &for_pq]);
+        assert_eq!(opens(classic, &all), Some([9; 16]));
+        assert_eq!(opens(post, &all), Some([9; 16]));
+        assert_eq!(opens(post, &header(&[&grease, &other])), None);
+
+        // Malformed known stanzas are errors for their own type, invisible to the other.
+        let mut bad_pq = for_pq;
+        bad_pq[0].args[0].pop();
+        assert!(matches!(post.unwrap_stanzas(&bad_pq), Some(Err(DecryptError::InvalidHeader))));
+        assert!(classic.unwrap_stanzas(&bad_pq).is_none());
+        let mut bad_classic = for_classic;
+        bad_classic[0].body.pop();
+        assert!(matches!(classic.unwrap_stanzas(&bad_classic), Some(Err(DecryptError::InvalidHeader))));
+        assert!(post.unwrap_stanzas(&bad_classic).is_none());
     }
 }

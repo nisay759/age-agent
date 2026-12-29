@@ -142,6 +142,24 @@ mod tests {
         assert!(write_frame(&mut Vec::new(), &vec![0; MAX_MESSAGE + 1]).is_err());
     }
 
+    /// SEC-6: what the cap means for post-quantum files. An `mlkem768x25519` stanza carries a
+    /// 1494-character argument and a 32-byte body, so a header with 32 PQ recipients fits.
+    #[test]
+    fn pq_stanzas_fit_in_a_frame() {
+        let stanza = WireStanza { kind: "mlkem768x25519".into(), args: vec!["A".repeat(1494)], body: "A".repeat(44) };
+        let msg = |n: usize| {
+            serde_json::to_vec(&serde_json::json!({
+                "type": "unwrap", "refs": vec!["0".repeat(32); 32], "stanzas": vec![&stanza; n],
+            }))
+            .unwrap()
+        };
+        let m = msg(32);
+        assert!(m.len() < MAX_MESSAGE);
+        assert!(parse_request(&m).is_ok());
+        let per_stanza = msg(2).len() - msg(1).len();
+        assert!((1500..1650).contains(&per_stanza), "{per_stanza}");
+    }
+
     #[test]
     fn truncated_frame_rejected() {
         assert!(read_frame(&mut [0, 0, 0, 9, b'{'].as_slice()).is_err());
