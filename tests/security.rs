@@ -14,6 +14,13 @@ use age_agent::client::Connection;
 use age_agent::protocol::{self, MAX_MESSAGE};
 use common::*;
 
+fn running_as_root() -> bool {
+    // "Uid: real effective saved filesystem"
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let uids = status.lines().find_map(|l| l.strip_prefix("Uid:")).unwrap();
+    uids.split_whitespace().nth(1).unwrap() == "0"
+}
+
 fn nobody_can_run() -> bool {
     Command::new("sudo").args(["-n", "-u", "nobody", "python3", "-I", "-c", "pass"]).status().is_ok_and(|s| s.success())
         && Command::new("sudo")
@@ -90,7 +97,9 @@ fn core_dumps_off_and_memory_locked_only_while_unlocked() {
     let control_open = fs::File::open(format!("/proc/{}/mem", control.id())).is_ok();
     let _ = control.kill();
     let _ = control.wait();
-    if control_open {
+    if running_as_root() {
+        eprintln!("NOTE: running as root, which can open any process's memory; dumpable check skipped");
+    } else if control_open {
         let e = fs::File::open(format!("{proc}/mem")).expect_err("daemon is still dumpable");
         assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
     } else {
