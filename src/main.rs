@@ -5,8 +5,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use age_agent::client::{self, Connection};
-use age_agent::config::{self, Config, IdentityEntry};
-use age_agent::{daemon, identities, prompt, stub};
+use age_agent::config::{self, Config, IdentityEntry, Staged};
+use age_agent::{daemon, identities, prompt, protocol, stub, sys};
 use clap::{Parser, Subcommand};
 use secrecy::SecretString;
 
@@ -190,9 +190,11 @@ fn setup(force: bool, print_env: bool, files: &[String]) -> Result<ExitCode> {
         if stubs_path.exists() && !force {
             return Err(format!("{} exists; use --force to overwrite", stubs_path.display()).into());
         }
+        check_outputs(&stubs_path, files)?;
         let mut cfg = Config::load()?;
         let mut passphrase: Option<SecretString> = None;
         let mut stubs = String::from("# Written by `age-agent setup`. Holds no secret.\n");
+        let mut recipients = Vec::new();
         cfg.identities.clear();
         for file in files {
             let path = config::canonical(&config::expand_tilde(file)?)?;
@@ -205,17 +207,22 @@ fn setup(force: bool, print_env: bool, files: &[String]) -> Result<ExitCode> {
                 stubs += &format!("# recipient: {}\n{}\n", l.recipient, stub::encode(&l.reference));
                 refs.push(stub::ref_hex(&l.reference));
             }
+            recipients.extend(loaded.into_iter().map(|l| l.recipient));
             cfg.identities.push(IdentityEntry { file: tilde(&path), refs });
         }
+        protocol::check_status_fits(recipients.iter().map(String::as_str))?;
         let dir = stubs_path.parent().expect("stub path has a parent");
         fs::create_dir_all(dir)?;
-        fs::write(&stubs_path, stubs)?;
+        // Both are written in full before either is put in place.
+        let new_stubs = Staged::new(&stubs_path, &stubs)?;
+        let new_config = Staged::new(&config::config_path()?, &cfg.to_toml()?)?;
+        new_stubs.commit()?;
+        new_config.commit()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&stubs_path, fs::Permissions::from_mode(0o644))?;
         }
-        cfg.save()?;
         println!("wrote {} and {}", stubs_path.display(), config::config_path()?.display());
         lock_running_agent();
     } else if !print_env {
@@ -225,6 +232,34 @@ fn setup(force: bool, print_env: bool, files: &[String]) -> Result<ExitCode> {
         print_env_lines(&stubs_path);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// SET-2: setup never modifies an identity file, not even with `--force`. Refuses when an
+/// output is one of the inputs (the same path, a symlink or a hard link), and when the stub
+/// file about to be replaced holds identities, which may be the only copy.
+fn check_outputs(stubs_path: &Path, files: &[String]) -> Result<()> {
+    for out in [stubs_path, &config::config_path()?] {
+        if !out.exists() {
+            continue;
+        }
+        for file in files {
+            if sys::same_file(out, &config::expand_tilde(file)?)? {
+                return Err(format!(
+                    "{file} is the same file as {}, which setup would overwrite; move the identity file elsewhere",
+                    out.display()
+                )
+                .into());
+            }
+        }
+    }
+    if stubs_path.exists() && identities::holds_secrets(stubs_path)? {
+        return Err(format!(
+            "{} holds identities, not stubs; move it elsewhere before running setup",
+            stubs_path.display()
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// An unlocked daemon still serves the identities it loaded before `setup`. Locking it makes
@@ -247,19 +282,31 @@ fn lock_running_agent() {
     }
 }
 
-/// Asks the passphrase once for the first encrypted file and reuses it for the rest.
+/// Asks the passphrase for the first encrypted file and requires it to open the others too:
+/// the agent asks for one passphrase and decrypts every file with it (UNL-1).
 fn load_with_prompt(path: &Path, passphrase: &mut Option<SecretString>) -> Result<Vec<identities::Loaded>> {
     if !identities::is_encrypted(path)? {
         return Ok(identities::load(path, None)?);
     }
+    if passphrase.is_some() {
+        return match identities::load(path, passphrase.as_ref()) {
+            Err(identities::LoadError::BadPassphrase) => Err(format!(
+                "{} has a different passphrase; all encrypted identity files must share one, since the agent asks for it once",
+                path.display()
+            )
+            .into()),
+            r => Ok(r?),
+        };
+    }
     for attempt in 0..client::UNLOCK_ATTEMPTS {
-        if passphrase.is_none() {
-            let msg = if attempt == 0 { format!("Passphrase for {}", path.display()) } else { "Wrong passphrase, try again.".into() };
-            *passphrase = Some(prompt::terminal(&msg)?);
-        }
-        match identities::load(path, passphrase.as_ref()) {
-            Err(identities::LoadError::BadPassphrase) => *passphrase = None,
-            r => return Ok(r?),
+        let msg = if attempt == 0 { format!("Passphrase for {}", path.display()) } else { "Wrong passphrase, try again.".into() };
+        let typed = prompt::terminal(&msg)?;
+        match identities::load(path, Some(&typed)) {
+            Err(identities::LoadError::BadPassphrase) => {}
+            r => {
+                *passphrase = Some(typed);
+                return Ok(r?);
+            }
         }
     }
     Err("wrong passphrase".into())

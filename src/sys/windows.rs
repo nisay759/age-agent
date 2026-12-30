@@ -33,7 +33,8 @@ use windows_sys::Win32::Security::{
     TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+    GetFileInformationByHandle, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -244,6 +245,19 @@ impl Drop for LockedRegion {
         // SAFETY: same range that was locked in `new`.
         unsafe { VirtualUnlock(self.addr as *const c_void, self.len) };
     }
+}
+
+/// Whether both paths lead to one file, through symlinks and hard links.
+pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    let info = |f: &std::fs::File| {
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: a valid file handle and a writable out-pointer.
+        check(unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut i) })?;
+        io::Result::Ok((i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow))
+    };
+    // Both stay open while compared: an index may be reused once its file is closed.
+    let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    Ok(info(&a)? == info(&b)?)
 }
 
 /// Terminates a child process we spawned and have not reaped yet.

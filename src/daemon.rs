@@ -74,6 +74,9 @@ pub struct Inner {
     session: Option<Session>,
     /// Bumped on every lock and unlock; waiters and epoch-bound unlocks key off it.
     epoch: u64,
+    /// Bumped on every explicit or automatic lock (not on expiry): an unlock that was already
+    /// under way when it moved is cancelled, whether or not the client sent an epoch.
+    locks: u64,
     /// Whether some connection holds the prompt claim.
     prompting: bool,
     /// The references the config listed at the last unlock; one listed since then is `stale`.
@@ -91,7 +94,7 @@ pub struct Daemon {
 
 impl Daemon {
     pub fn new(socket: PathBuf, load_config: fn() -> io::Result<Config>) -> Self {
-        let inner = Inner { session: None, epoch: 0, prompting: false, config_refs: vec![] };
+        let inner = Inner { session: None, epoch: 0, locks: 0, prompting: false, config_refs: vec![] };
         Self { state: Mutex::new(inner), changed: Condvar::new(), unlock_gate: Mutex::new(()), load_config, socket }
     }
 
@@ -114,6 +117,7 @@ impl Daemon {
     /// an already locked agent still bumps the epoch, so `lock` always cancels prompts.
     pub fn lock(&self) {
         let mut inner = self.state();
+        inner.locks += 1;
         self.set_session(&mut inner, None);
     }
 
@@ -207,43 +211,71 @@ impl Daemon {
     }
 
     fn unlock(&self, passphrase: &SecretString, timeout_s: Option<u64>, epoch: Option<u64>) -> Response {
+        let locks = self.state().locks; // read before queueing behind another unlock
         let _gate = self.unlock_gate.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(resp) = self.try_unlock(passphrase, timeout_s, epoch, locks) {
+                return resp;
+            }
+        }
+    }
+
+    /// Loads the identities the config lists and installs them; `None` when `setup` replaced
+    /// the config meanwhile.
+    fn try_unlock(
+        &self,
+        passphrase: &SecretString,
+        timeout_s: Option<u64>,
+        epoch: Option<u64>,
+        locks: u64,
+    ) -> Option<Response> {
         let cfg = match (self.load_config)() {
             Ok(c) => c,
-            Err(e) => return Response::error("internal", format!("config: {e}")),
+            Err(e) => return Some(Response::error("internal", format!("config: {e}"))),
         };
         if cfg.identities.is_empty() {
-            return Response::error("no_identities", "no identity files configured; run `age-agent setup`");
+            return Some(Response::error("no_identities", "no identity files configured; run `age-agent setup`"));
         }
         let (idle, max) = match (cfg.idle_timeout(), cfg.max_lifetime()) {
             (Ok(i), Ok(m)) => (timeout_s.map_or(i, Duration::from_secs), m),
-            (Err(e), _) | (_, Err(e)) => return Response::error("internal", format!("config: {e}")),
+            (Err(e), _) | (_, Err(e)) => return Some(Response::error("internal", format!("config: {e}"))),
         };
         let mut paths = Vec::with_capacity(cfg.identities.len());
         for entry in &cfg.identities {
             match config::expand_tilde(&entry.file) {
                 Ok(p) => paths.push(p),
-                Err(e) => return Response::error("internal", e.to_string()),
+                Err(e) => return Some(Response::error("internal", e.to_string())),
             }
         }
         // One exactly-sized allocation for every file (plain files ignore the passphrase).
         let all = match identities::load_all(&paths, Some(passphrase)) {
             Ok(all) => all,
-            Err(LoadError::BadPassphrase) => return Response::error("bad_passphrase", "wrong passphrase"),
-            Err(e) => return Response::error("internal", e.to_string()),
+            Err(LoadError::BadPassphrase) => return Some(Response::error("bad_passphrase", "wrong passphrase")),
+            Err(e) => return Some(Response::error("internal", e.to_string())),
         };
         if all.is_empty() {
-            return Response::error("no_identities", "the configured identity files hold no identities");
+            return Some(Response::error("no_identities", "the configured identity files hold no identities"));
+        }
+        if let Err(e) = protocol::check_status_fits(all.iter().map(|i| i.recipient.as_str())) {
+            return Some(Response::error("internal", e));
         }
         let mut inner = self.state();
         // Checked after the scrypt work, so a lock during either the prompt or the
-        // decryption cancels this unlock.
-        if epoch.is_some_and(|e| e != inner.epoch) {
-            return Response::error("cancelled", "the agent was locked or unlocked while prompting");
+        // decryption cancels this unlock. Without an epoch, other unlocks do not.
+        if inner.locks != locks || epoch.is_some_and(|e| e != inner.epoch) {
+            return Some(Response::error("cancelled", "the agent was locked or unlocked while prompting"));
+        }
+        // SET-2: `setup` writes the config, then locks the agent if it is unlocked. Reading the
+        // config again under the state lock leaves no gap: either the new one is seen here, or
+        // `setup` sees this session and locks it.
+        match (self.load_config)() {
+            Ok(now) if now.identities != cfg.identities => return None,
+            Ok(_) => {}
+            Err(e) => return Some(Response::error("internal", format!("config: {e}"))),
         }
         self.set_session(&mut inner, Some(Session::new(all, Instant::now(), idle, max)));
         inner.config_refs = config_refs(&cfg);
-        Response::ok()
+        Some(Response::ok())
     }
 
     fn unwrap(&self, refs: &[String], stanzas: &[protocol::WireStanza]) -> Response {
@@ -393,15 +425,15 @@ fn on_termination(daemon: Arc<Daemon>) -> io::Result<()> {
 
 /// Runs the daemon in this process until stopped.
 pub fn run(socket: PathBuf, load_config: fn() -> io::Result<Config>) -> io::Result<()> {
+    // LCK-3: without a readable config, whether to watch for screen locks and suspend is
+    // unknown. The watchers start only once, so an agent started anyway would stay unwatched.
+    let cfg = load_config().map_err(|e| io::Error::new(e.kind(), format!("config: {e}")))?;
     // Harden before the socket exists, so no client can ever talk to a dumpable daemon.
     sys::harden_process();
     let listener = sys::Listener::bind(&socket)?;
     let daemon = Arc::new(Daemon::new(socket, load_config));
     on_termination(daemon.clone())?;
-    match load_config() {
-        Ok(cfg) => crate::autolock::spawn(daemon.clone(), cfg.agent.lock_on_screen_lock, cfg.agent.lock_on_suspend),
-        Err(e) => eprintln!("age-agent: auto-lock disabled, bad config: {e}"),
-    }
+    crate::autolock::spawn(daemon.clone(), cfg.agent.lock_on_screen_lock, cfg.agent.lock_on_suspend);
     let d = daemon.clone();
     thread::spawn(move || {
         loop {

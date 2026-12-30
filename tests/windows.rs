@@ -367,6 +367,40 @@ fn config_flags_turn_triggers_off() {
     assert!(!env.locked());
 }
 
+/// LCK-3: a daemon started with an invalid config would never watch for locks, even once the
+/// config is fixed. It refuses to start, clients say why, and after the fix auto-lock works.
+#[test]
+fn an_invalid_config_never_leaves_a_daemon_without_auto_lock() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK};
+    let env = Env::new("badcfg");
+    let file = env.encrypted("fixed");
+    let config = env.cfg_home.join("age-agent/config.toml");
+    let good = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{good}\n[agent\n")).unwrap();
+
+    let refused = |mut c: Command, how: &str| {
+        let mut child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let status = exits_within(&mut child, Duration::from_secs(10)).unwrap_or_else(|| panic!("{how} did not exit"));
+        let mut err = String::new();
+        child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+        assert!(!status.success() && err.contains("config.toml: TOML parse error"), "{how}: {err}");
+        assert!(Connection::connect_to(env.pipe.clone()).is_err(), "{how} left a daemon");
+    };
+    for args in [&["daemon", "--foreground"][..], &["daemon"], &["unlock"]] {
+        let mut c = env.command(AGE_AGENT);
+        c.args(args);
+        refused(c, &args.join(" "));
+    }
+    refused(env.decrypt_cmd(&file), "a decryption");
+    assert_eq!(env.prompts(), 0);
+
+    fs::write(&config, good).unwrap();
+    assert_eq!(ok_stdout(env.decrypt(&file)), "fixed");
+    assert!(!env.locked());
+    env.send(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
+    wait_for("lock on session lock", Duration::from_secs(1), || env.locked());
+}
+
 #[test]
 fn second_daemon_refuses_to_start_and_stop_exits() {
     let env = Env::new("dmn2");
@@ -600,4 +634,209 @@ fn identities_added_while_unlocked() {
     assert!(env.command(AGE_AGENT).arg("lock").status().unwrap().success());
     assert_eq!(ok_stdout(env.decrypt(&file)), "second");
     assert_eq!(env.prompts(), 1);
+}
+
+fn config_file(env: &Env) -> PathBuf {
+    env.cfg_home.join("age-agent/config.toml")
+}
+
+fn stubs_file(env: &Env) -> PathBuf {
+    env.cfg_home.join("age-agent/identities.txt")
+}
+
+fn setup(env: &Env, file: &Path) -> Output {
+    env.command(AGE_AGENT).args(["setup", "--force"]).arg(file).stdin(Stdio::null()).output().unwrap()
+}
+
+/// An identity file that needs no terminal.
+fn plain_identities(env: &Env) -> PathBuf {
+    let p = env.root.join("plain-identities");
+    fs::write(&p, &env.secrets).unwrap();
+    p
+}
+
+fn outputs(env: &Env) -> (Vec<u8>, Vec<u8>) {
+    (fs::read(stubs_file(env)).unwrap(), fs::read(config_file(env)).unwrap())
+}
+
+fn no_leftovers(env: &Env) {
+    let names: Vec<_> = fs::read_dir(env.cfg_home.join("age-agent")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+}
+
+/// False where the account may not create symlinks (no administrator rights or Developer Mode).
+fn symlink(original: &Path, link: &Path) -> bool {
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    match std::os::windows::fs::symlink_file(original, link) {
+        Err(e) if e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => {
+            eprintln!("skipping the symlink checks: {e}");
+            false
+        }
+        r => {
+            r.unwrap();
+            true
+        }
+    }
+}
+
+/// SET-2: `setup` never modifies an identity file, whichever way an output leads to it.
+#[test]
+fn a_setup_output_that_is_an_input_is_refused() {
+    let env = Env::new("setup-collide");
+    let (id, stubs, config) = (plain_identities(&env), stubs_file(&env), config_file(&env));
+    let config_before = fs::read(&config).unwrap();
+    let refused = |input: &Path, how: &str| {
+        let out = setup(&env, input);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && err.contains("is the same file as"), "{how}: {err}");
+        assert_eq!(fs::read_to_string(&id).unwrap(), env.secrets, "{how}");
+        no_leftovers(&env);
+    };
+
+    fs::remove_file(&stubs).unwrap();
+    fs::hard_link(&id, &stubs).unwrap();
+    refused(&id, "hard link");
+    refused(&stubs, "identical path");
+    refused(&stubs.with_file_name("IDENTITIES.TXT"), "the same path in another case");
+    fs::remove_file(&stubs).unwrap();
+    if symlink(&id, &stubs) {
+        refused(&id, "stub path is a symlink to the input");
+        refused(&stubs, "the input is that symlink");
+        fs::remove_file(&stubs).unwrap();
+    }
+    assert_eq!(fs::read(&config).unwrap(), config_before);
+
+    fs::write(&stubs, "# no stubs yet\n").unwrap();
+    fs::remove_file(&config).unwrap();
+    fs::hard_link(&id, &config).unwrap();
+    refused(&id, "config path is a hard link to the input");
+}
+
+/// The stub path may hold the only copy of an identity that is not among the inputs.
+#[test]
+fn setup_keeps_identities_found_at_the_stub_path() {
+    let env = Env::new("setup-secrets");
+    let input = plain_identities(&env);
+    let config_before = fs::read(config_file(&env)).unwrap();
+    let encrypted = fs::read(env.root.join("home/identities")).unwrap();
+    let plain = format!("# k\r\n{}", env.secrets.replace('\n', "\r\n")).into_bytes();
+    for (what, content) in [("encrypted", encrypted), ("plain", plain)] {
+        fs::write(stubs_file(&env), &content).unwrap();
+        let out = setup(&env, &input);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && err.contains("holds identities, not stubs"), "{what}: {err}");
+        assert!(!err.contains("AGE-SECRET-KEY-"), "{what}");
+        assert_eq!(outputs(&env), (content, config_before.clone()), "{what}");
+    }
+}
+
+/// Outputs are new files moved into place; a symlinked output (dotfiles) stays a symlink.
+#[test]
+fn setup_replaces_its_outputs_instead_of_writing_into_them() {
+    let env = Env::new("setup-replace");
+    let input = plain_identities(&env);
+    let before = outputs(&env);
+    let old = [stubs_file(&env), config_file(&env)].map(|out| {
+        let kept = env.root.join(out.file_name().unwrap());
+        fs::hard_link(&out, &kept).unwrap();
+        kept
+    });
+    ok_stdout(setup(&env, &input));
+    assert_eq!((fs::read(&old[0]).unwrap(), fs::read(&old[1]).unwrap()), before, "written in place");
+    let after = outputs(&env);
+    assert!(after.0 != before.0 && after.1 != before.1, "nothing was replaced");
+    no_leftovers(&env);
+
+    // `old` now plays the dotfiles directory.
+    for (out, real) in [stubs_file(&env), config_file(&env)].iter().zip(&old) {
+        fs::remove_file(out).unwrap();
+        if !symlink(real, out) {
+            return;
+        }
+    }
+    ok_stdout(setup(&env, &input));
+    for (out, real) in [stubs_file(&env), config_file(&env)].iter().zip(&old) {
+        assert_eq!(&fs::read_link(out).unwrap(), real);
+    }
+    assert_eq!(fs::read(&old[0]).unwrap(), after.0);
+    assert_eq!(fs::read(&old[1]).unwrap(), after.1);
+    no_leftovers(&env);
+
+    fs::remove_file(&old[0]).unwrap();
+    let out = setup(&env, &input);
+    assert!(!out.status.success(), "a dangling symlink has no file to replace");
+    assert_eq!(fs::read(&old[1]).unwrap(), after.1, "a failed setup changes nothing");
+}
+
+/// UNL-1: one passphrase opens every configured file, so `setup` accepts no other set.
+#[test]
+fn setup_requires_one_passphrase_for_all_encrypted_files() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000; // a console of its own, never shown
+
+    let env = Env::new("setup-passphrases");
+    let new_file = |name: &str, passphrase: &str| {
+        let e = Encryptor::with_user_passphrase(SecretString::from(passphrase.to_owned()));
+        let p = env.root.join(name);
+        let mut w = e.wrap_output(fs::File::create(&p).unwrap()).unwrap();
+        w.write_all(pq::Identity::generate().to_string().expose_secret().as_bytes()).unwrap();
+        w.finish().unwrap();
+        p
+    };
+    let first = env.root.join("home/identities");
+    let same = new_file("same", PASSPHRASE);
+    let other = new_file("other", "another passphrase");
+    let plain = env.root.join("plain-identities");
+    fs::write(&plain, pq::Identity::generate().to_string().expose_secret()).unwrap();
+    // The surplus lines make a `setup` that asks too often fail, where it would wait forever.
+    let typing = |lines: &[&str], files: [&Path; 3]| {
+        let lines = [lines, &["surplus"; 9]].concat().join("\n");
+        let mut c = env.command(example("type_on_console"));
+        c.arg(lines).args([AGE_AGENT, "setup", "--force"]).args(files).creation_flags(CREATE_NO_WINDOW);
+        let out = c.stdin(Stdio::null()).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+
+    let before = outputs(&env);
+    let (ok, err) = typing(&[PASSPHRASE, "another passphrase"], [&first, &plain, &other]);
+    assert!(!ok && err.contains("other has a different passphrase"), "{err}");
+    assert_eq!(outputs(&env), before);
+    no_leftovers(&env);
+
+    // A typo on the first file is still forgiven, then nothing else is asked.
+    let (ok, err) = typing(&["typo", PASSPHRASE], [&plain, &first, &same]);
+    assert!(ok, "{err}");
+    let _d = env.spawn_daemon();
+    env.unlock();
+    assert_eq!(env.connect().status().unwrap().recipients.len(), 4);
+}
+
+/// SEC-6: a session that does not fit in a `status` reply is refused up front, by `setup` and,
+/// for a file that grew since, by `unlock`. Just below the limit, everything works.
+#[test]
+fn setup_refuses_more_identities_than_status_can_report() {
+    let env = Env::new("setup-many");
+    let file = env.root.join("plain-identities");
+    let ids: Vec<_> = (0..34).map(|_| pq::Identity::generate().to_string().expose_secret().to_owned()).collect();
+    fs::write(&file, ids.join("\n")).unwrap();
+    let before = outputs(&env);
+    let out = setup(&env, &file);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success() && err.contains("too many identities (34)"), "{err}");
+    assert_eq!(outputs(&env), before);
+    no_leftovers(&env);
+
+    fs::write(&file, ids[..33].join("\n")).unwrap();
+    ok_stdout(setup(&env, &file));
+    let _d = env.spawn_daemon();
+    env.unlock();
+    let mut c = env.connect();
+    let st = c.status().unwrap();
+    assert_eq!((st.locked, st.recipients.len()), (false, 33));
+
+    c.lock().unwrap();
+    fs::write(&file, ids.join("\n")).unwrap();
+    let err = c.unlock(&SecretString::from(PASSPHRASE.to_owned()), None, None).unwrap_err().to_string();
+    assert!(err.contains("too many identities (34)"), "{err}");
+    assert!(env.locked());
 }

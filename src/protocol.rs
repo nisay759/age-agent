@@ -70,6 +70,28 @@ pub struct Status {
     pub memory_locked: bool,
 }
 
+/// SEC-6: whether a `status` reply listing these recipients fits in a frame, whatever its other
+/// fields. A session that `status` cannot report must not be installed: clients would take the
+/// failure for an absent daemon.
+pub fn check_status_fits<'a>(recipients: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let largest = Status {
+        locked: false,
+        recipients: recipients.map(str::to_owned).collect(),
+        idle_left_s: Some(u64::MAX),
+        lifetime_left_s: Some(u64::MAX),
+        epoch: u64::MAX,
+        prompting: false,
+        memory_locked: false,
+    };
+    if serde_json::to_vec(&largest).map_err(|e| e.to_string())?.len() <= MAX_MESSAGE {
+        return Ok(());
+    }
+    Err(format!(
+        "too many identities ({}): the agent can hold about 33 post-quantum or 1000 classic ones",
+        largest.recipients.len()
+    ))
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct ErrorBody {
     pub code: String,

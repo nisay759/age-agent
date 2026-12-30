@@ -105,8 +105,11 @@ impl Connection {
     }
 
     fn call(&mut self, req: serde_json::Value) -> Result<Response, Error> {
-        let payload = Zeroizing::new(serde_json::to_vec(&req).map_err(io::Error::other)?);
-        protocol::write_frame(&mut self.stream, &payload)?;
+        self.send(&serde_json::to_vec(&req).map_err(io::Error::other)?)
+    }
+
+    fn send(&mut self, payload: &[u8]) -> Result<Response, Error> {
+        protocol::write_frame(&mut self.stream, payload)?;
         let frame = protocol::read_frame(&mut self.stream)?;
         match serde_json::from_slice(&frame).map_err(|e| Error::Protocol(e.to_string()))? {
             Response::Error { error } => Err(Error::Agent(error)),
@@ -135,13 +138,7 @@ impl Connection {
 
     /// With `epoch`, the agent refuses (`cancelled`) if it was locked or unlocked since.
     pub fn unlock(&mut self, passphrase: &SecretString, timeout_s: Option<u64>, epoch: Option<u64>) -> Result<(), Error> {
-        self.call(serde_json::json!({
-            "type": "unlock",
-            "passphrase": passphrase.expose_secret(),
-            "timeout_s": timeout_s,
-            "epoch": epoch,
-        }))
-        .map(|_| ())
+        self.send(&unlock_request(passphrase, timeout_s, epoch)?).map(|_| ())
     }
 
     /// Claims the prompt for as long as this connection lives; `Ok(false)` when another
@@ -201,9 +198,33 @@ impl Connection {
     }
 }
 
+/// SEC-3: the passphrase goes from the caller's secret straight into one zeroized buffer, large
+/// enough to never be reallocated, which would leave a copy behind. `json!` would make another.
+fn unlock_request(passphrase: &SecretString, timeout_s: Option<u64>, epoch: Option<u64>) -> io::Result<Zeroizing<Vec<u8>>> {
+    #[derive(serde::Serialize)]
+    struct Unlock<'a> {
+        r#type: &'a str,
+        passphrase: &'a str,
+        timeout_s: Option<u64>,
+        epoch: Option<u64>,
+    }
+    let passphrase = passphrase.expose_secret();
+    // JSON escapes a byte into at most six (`\u0001`); the rest takes under 128.
+    let mut out = Zeroizing::new(Vec::with_capacity(128 + 6 * passphrase.len()));
+    serde_json::to_writer(&mut *out, &Unlock { r#type: "unlock", passphrase, timeout_s, epoch })?;
+    Ok(out)
+}
+
+/// Starts a detached daemon. A config it would refuse to start with is reported here: its own
+/// stderr is discarded.
+pub fn start_daemon() -> io::Result<()> {
+    config::Config::load().map_err(|e| io::Error::new(e.kind(), format!("config: {e}")))?;
+    spawn_daemon()
+}
+
 /// Starts `age-agent daemon --foreground` detached from the caller's terminal and process group.
 #[cfg(unix)]
-pub fn start_daemon() -> io::Result<()> {
+fn spawn_daemon() -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     Command::new(sibling_binary("age-agent")?)
         .args(["daemon", "--foreground"])
@@ -219,7 +240,7 @@ pub fn start_daemon() -> io::Result<()> {
 /// (so the caller's Ctrl-C does not reach it) and, where the caller's job allows, outside
 /// the caller's job (so closing a terminal that kills its job does not take it along).
 #[cfg(windows)]
-pub fn start_daemon() -> io::Result<()> {
+fn spawn_daemon() -> io::Result<()> {
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -241,5 +262,26 @@ pub fn sibling_binary(name: &str) -> io::Result<PathBuf> {
         Ok(path)
     } else {
         Err(io::Error::new(ErrorKind::NotFound, format!("{} not found next to {}", name, me.display())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unlock_request_never_reallocates() {
+        for pass in ["", "plain", "quo\"te \\ \n é", &"\u{1}".repeat(500)] {
+            let secret = SecretString::from(pass.to_owned());
+            let out = unlock_request(&secret, Some(u64::MAX), Some(u64::MAX)).unwrap();
+            assert_eq!(out.capacity(), 128 + 6 * pass.len(), "grown: {}", out.len());
+            match protocol::parse_request(&out).unwrap() {
+                protocol::Request::Unlock { passphrase, timeout_s, epoch } => {
+                    assert_eq!(passphrase.expose_secret(), pass);
+                    assert_eq!((timeout_s, epoch), (Some(u64::MAX), Some(u64::MAX)));
+                }
+                _ => panic!("not an unlock request"),
+            }
+        }
     }
 }

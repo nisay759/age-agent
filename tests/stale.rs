@@ -17,38 +17,6 @@ use common::*;
 const LOCKED_LINE: &str = "locked the running agent; it loads the new identities on next use";
 const STALE: &str = "the agent was unlocked before this identity was added; run `age-agent lock` and try again";
 
-/// Runs its arguments on a new pseudo-terminal and types the passphrase (argv[1]) at each
-/// prompt. Prints what the terminal showed and exits like the command.
-const ON_A_TERMINAL: &str = r#"
-import os, pty, sys
-pid, fd = pty.fork()
-if pid == 0:
-    os.execv(sys.argv[2], sys.argv[2:])
-shown, answered = b"", 0
-while True:
-    try:
-        data = os.read(fd, 4096)
-    except OSError:
-        break
-    if not data:
-        break
-    shown += data
-    while shown.count(b"Passphrase: ") > answered:
-        answered += 1
-        os.write(fd, sys.argv[1].encode() + b"\n")
-sys.stdout.buffer.write(shown)
-sys.stdout.flush()
-sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
-"#;
-
-fn on_a_terminal(env: &Env, args: &[&str]) -> String {
-    let mut c = env.command("python3");
-    c.args(["-I", "-c", ON_A_TERMINAL, PASSPHRASE, AGE_AGENT]).args(args);
-    let out = c.stdin(Stdio::null()).output().unwrap();
-    assert!(out.status.success(), "{args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap()
-}
-
 fn age_agent(env: &Env, args: &[&str]) -> Output {
     env.command(AGE_AGENT).args(args).stdin(Stdio::null()).output().unwrap()
 }

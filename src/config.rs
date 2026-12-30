@@ -1,5 +1,6 @@
 //! `~/.config/age-agent/config.toml` and the paths around it.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs, io};
@@ -15,7 +16,7 @@ pub struct Config {
     pub prompt: PromptConfig,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct IdentityEntry {
     pub file: String,
     /// Hex stub references, written by setup.
@@ -63,18 +64,17 @@ impl Default for PromptConfig {
 
 impl Config {
     pub fn load() -> io::Result<Self> {
-        match fs::read_to_string(config_path()?) {
-            Ok(s) => toml::from_str(&s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        let path = config_path()?;
+        match fs::read_to_string(&path) {
+            Ok(s) => toml::from_str(&s)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display()))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
         }
     }
 
-    pub fn save(&self) -> io::Result<()> {
-        let path = config_path()?;
-        fs::create_dir_all(path.parent().expect("config path has a parent"))?;
-        let text = toml::to_string_pretty(self).map_err(io::Error::other)?;
-        fs::write(path, text)
+    pub fn to_toml(&self) -> io::Result<String> {
+        toml::to_string_pretty(self).map_err(io::Error::other)
     }
 
     pub fn idle_timeout(&self) -> io::Result<Duration> {
@@ -83,6 +83,58 @@ impl Config {
 
     pub fn max_lifetime(&self) -> io::Result<Duration> {
         parse_duration(&self.agent.max_lifetime)
+    }
+}
+
+/// A new version of a file, written next to it. `commit` puts it in place in one step, so
+/// readers see the old text or the new one and the old file's bytes are never touched.
+/// Dropped without a commit, it leaves no trace.
+pub struct Staged {
+    tmp: PathBuf,
+    dest: PathBuf,
+}
+
+impl Staged {
+    /// A symlink at `path` is kept and the file it points to is replaced. The new file keeps
+    /// the permissions of the one it replaces.
+    pub fn new(path: &Path, text: &str) -> io::Result<Self> {
+        let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+        let (dest, old) = match fs::canonicalize(path) {
+            Ok(p) => {
+                let meta = fs::metadata(&p).map_err(named)?;
+                if !meta.is_file() {
+                    return Err(named(io::Error::other("not a regular file")));
+                }
+                (p, Some(meta.permissions()))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => {
+                (path.to_path_buf(), None)
+            }
+            Err(e) => return Err(named(e)), // including a dangling symlink
+        };
+        let mut name = std::ffi::OsString::from(".");
+        name.push(dest.file_name().expect("a file path has a name"));
+        name.push(format!(".{}.tmp", std::process::id()));
+        let tmp = dest.with_file_name(name);
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(named)?;
+        let staged = Self { tmp, dest };
+        file.write_all(text.as_bytes()).map_err(named)?;
+        if let Some(p) = old {
+            fs::set_permissions(&staged.tmp, p).map_err(named)?;
+        }
+        file.sync_all().map_err(named)?;
+        Ok(staged)
+    }
+
+    pub fn commit(self) -> io::Result<()> {
+        fs::rename(&self.tmp, &self.dest)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", self.dest.display())))
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.tmp); // already gone after a commit
     }
 }
 

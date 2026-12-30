@@ -12,6 +12,10 @@ age-agent status [--json]                   # exit 0 unlocked, 1 locked, 2 no da
 age-agent lock                              # wipe now
 ```
 
+`setup` takes several identity files; the encrypted ones must share one passphrase. It never
+writes to them, so keep them out of the paths it writes: `identities.txt` and `config.toml` in
+`~/.config/age-agent/`.
+
 Optional systemd user unit: `contrib/age-agent.service`. On sway/i3, call `age-agent lock`
 from your idle/lock hook; the daemon only auto-locks on D-Bus signals (logind, ScreenSaver).
 The socket lives under `$XDG_RUNTIME_DIR`, which must be set (it is in any logind or systemd
@@ -41,8 +45,8 @@ Same commands; the config lives in `%APPDATA%\age-agent\` and the agent listens 
   `prompt.pinentry` to an absolute path (e.g. Gpg4win's `pinentry.exe`) to use a pinentry
   instead, or `prompt.mode = "native"` to always use the dialog.
 - The daemon locks on session lock, user switch and suspend, and wipes and exits on log-off.
-- Same-user processes cannot read the daemon's memory, and `taskkill`/`Stop-Process` are
-  refused too. Use `age-agent stop`.
+- Same-user processes cannot read the daemon's memory, but they may terminate it. Prefer
+  `age-agent stop`, which wipes the identities first.
 - Optional start at logon: `contrib\install-logon-task.ps1` (the plugin starts it on demand anyway).
 - `AGE_AGENT_INSTANCE=<name>` runs a separate agent (used by the tests).
 
