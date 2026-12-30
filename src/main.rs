@@ -279,19 +279,31 @@ fn lock_running_agent() {
     }
 }
 
-/// Asks the passphrase once for the first encrypted file and reuses it for the rest.
+/// Asks the passphrase for the first encrypted file and requires it to open the others too:
+/// the agent asks for one passphrase and decrypts every file with it (UNL-1).
 fn load_with_prompt(path: &Path, passphrase: &mut Option<SecretString>) -> Result<Vec<identities::Loaded>> {
     if !identities::is_encrypted(path)? {
         return Ok(identities::load(path, None)?);
     }
+    if passphrase.is_some() {
+        return match identities::load(path, passphrase.as_ref()) {
+            Err(identities::LoadError::BadPassphrase) => Err(format!(
+                "{} has a different passphrase; all encrypted identity files must share one, since the agent asks for it once",
+                path.display()
+            )
+            .into()),
+            r => Ok(r?),
+        };
+    }
     for attempt in 0..client::UNLOCK_ATTEMPTS {
-        if passphrase.is_none() {
-            let msg = if attempt == 0 { format!("Passphrase for {}", path.display()) } else { "Wrong passphrase, try again.".into() };
-            *passphrase = Some(prompt::terminal(&msg)?);
-        }
-        match identities::load(path, passphrase.as_ref()) {
-            Err(identities::LoadError::BadPassphrase) => *passphrase = None,
-            r => return Ok(r?),
+        let msg = if attempt == 0 { format!("Passphrase for {}", path.display()) } else { "Wrong passphrase, try again.".into() };
+        let typed = prompt::terminal(&msg)?;
+        match identities::load(path, Some(&typed)) {
+            Err(identities::LoadError::BadPassphrase) => {}
+            r => {
+                *passphrase = Some(typed);
+                return Ok(r?);
+            }
         }
     }
     Err("wrong passphrase".into())

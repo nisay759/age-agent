@@ -107,3 +107,40 @@ fn outputs_are_replaced_through_symlinks() {
     assert!(!out.status.success(), "a dangling symlink has no file to replace");
     assert_eq!(fs::read(&links[1].1).unwrap(), config, "a failed setup changes nothing");
 }
+
+/// UNL-1: one passphrase opens every configured file, so `setup` accepts no other set.
+#[test]
+fn encrypted_files_must_share_a_passphrase() {
+    if !have("python3") {
+        return;
+    }
+    let env = Env::new("setup-passphrases");
+    let new_file = |name: &str, passphrase: Option<&str>| {
+        let secret = age::pq::Identity::generate().to_string();
+        let text = age::secrecy::ExposeSecret::expose_secret(&secret).to_owned() + "\n";
+        let p = env.home.join(name);
+        match passphrase {
+            Some(pass) => write_encrypted(&p, &text, pass),
+            None => fs::write(&p, text).unwrap(),
+        }
+        p.display().to_string()
+    };
+    let first = env.home.join("identities").display().to_string();
+    let same = new_file("same", Some(PASSPHRASE));
+    let other = new_file("other", Some("another passphrase"));
+    let plain = new_file("plain", None);
+    let before = (snapshot(&env.stubs_file()), snapshot(&config_file(&env)));
+
+    let out = typing(&env, &[PASSPHRASE, "another passphrase"], &["setup", "--force", &first, &plain, &other]);
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(!out.status.success() && shown.contains("other has a different passphrase"), "{shown}");
+    assert_eq!((snapshot(&env.stubs_file()), snapshot(&config_file(&env))), before);
+
+    // A typo on the first file is still forgiven, then nothing else is asked.
+    let out = typing(&env, &["typo", PASSPHRASE], &["setup", "--force", &plain, &first, &same]);
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{shown}");
+    assert_eq!(shown.matches("Passphrase: ").count(), 2, "{shown}");
+    on_a_terminal(&env, &["unlock"]);
+    assert_eq!(env.connect().status().unwrap().recipients.len(), 3);
+}
