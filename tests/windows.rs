@@ -441,6 +441,28 @@ fn hostile_protocol_input_is_rejected_and_daemon_survives() {
     assert!(env.connect().status().unwrap().locked, "daemon still serves");
 }
 
+/// `SeDebugPrivilege` opens any process whatever its DACL says. Administrators are out of scope,
+/// but PowerShell enables it for its children, as on the CI runners. Does nothing without it.
+fn drop_debug_privilege() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME, TOKEN_ADJUST_PRIVILEGES,
+        TOKEN_PRIVILEGES,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut debug = LUID_AND_ATTRIBUTES::default(); // no attributes: disabled
+    let mut token = std::ptr::null_mut();
+    // SAFETY: a constant name, valid out-pointers, and a token handle that we own once opened.
+    unsafe {
+        assert_ne!(LookupPrivilegeValueW(std::ptr::null(), SE_DEBUG_NAME, &mut debug.Luid), 0);
+        assert_ne!(OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token), 0);
+        let token = OwnedHandle::from_raw_handle(token);
+        let new = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [debug] };
+        let ok = AdjustTokenPrivileges(token.as_raw_handle(), 0, &new, 0, std::ptr::null_mut(), std::ptr::null_mut());
+        assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+    }
+}
+
 /// SEC-2: same-user processes may query and terminate the daemon, not read its memory.
 #[test]
 fn daemon_memory_is_not_readable_by_same_user_processes() {
@@ -448,6 +470,7 @@ fn daemon_memory_is_not_readable_by_same_user_processes() {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ, PROCESS_VM_WRITE,
     };
+    drop_debug_privilege();
     let env = Env::new("dacl");
     let d = env.spawn_daemon();
     env.unlock();
