@@ -61,8 +61,8 @@ pub fn spawn(daemon: Arc<Daemon>, on_screen_lock: bool, on_suspend: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WTS_SESSION_LOGON, WTS_SESSION_UNLOCK};
     use windows_sys::Win32::UI::WindowsAndMessaging::{PBT_APMRESUMEAUTOMATIC, WM_QUERYENDSESSION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WTS_SESSION_LOGON, WTS_SESSION_UNLOCK};
 
     #[test]
     fn lock_triggers() {

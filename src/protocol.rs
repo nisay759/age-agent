@@ -12,20 +12,32 @@ pub const MAX_MESSAGE: usize = 64 * 1024;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Request {
-    Hello { version: u32 },
+    Hello {
+        version: u32,
+    },
     Status,
     /// `epoch`, when given, makes the unlock fail with `cancelled` if the agent was locked or
     /// unlocked since the caller read that epoch (LCK-1: a lock cancels a pending prompt).
-    Unlock { passphrase: SecretString, timeout_s: Option<u64>, epoch: Option<u64> },
+    Unlock {
+        passphrase: SecretString,
+        timeout_s: Option<u64>,
+        epoch: Option<u64>,
+    },
     Lock,
     Stop,
-    Unwrap { refs: Vec<String>, stanzas: Vec<WireStanza> },
+    Unwrap {
+        refs: Vec<String>,
+        stanzas: Vec<WireStanza>,
+    },
     /// Atomically claims the right to show the unlock prompt: `ok`, or error `busy` when
     /// another connection holds it. Held until this connection closes.
     Claim,
     /// Blocks until the lock epoch differs from `epoch` (any lock or unlock) or the timeout.
     /// On a connection without the claim, it also returns once nobody holds it.
-    Wait { epoch: u64, timeout_s: Option<u64> },
+    Wait {
+        epoch: u64,
+        timeout_s: Option<u64>,
+    },
 }
 
 /// Upper bound for `wait`, so an abandoned waiter cannot pin a daemon thread forever.

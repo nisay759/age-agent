@@ -53,13 +53,7 @@ pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
         let mut len = size_of::<libc::ucred>() as libc::socklen_t;
         // SAFETY: `cred` and `len` are valid for writes and `len` matches the buffer size.
         let rc = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&raw mut cred).cast(),
-                &mut len,
-            )
+            libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len)
         };
         if rc != 0 {
             return Err(io::Error::last_os_error());
@@ -86,9 +80,7 @@ pub fn peer_is_us(stream: &Stream) -> io::Result<bool> {
 pub fn peer_hung_up(stream: &UnixStream) -> bool {
     let mut b = 0u8;
     // SAFETY: one writable byte; MSG_PEEK leaves the data queued, MSG_DONTWAIT never blocks.
-    let n = unsafe {
-        libc::recv(stream.as_raw_fd(), (&raw mut b).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT)
-    };
+    let n = unsafe { libc::recv(stream.as_raw_fd(), (&raw mut b).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
     match n {
         0 => true,
         n if n > 0 => false,

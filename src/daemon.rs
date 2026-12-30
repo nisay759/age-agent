@@ -3,8 +3,8 @@
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use age::{DecryptError, Identity};
 use age_core::format::{FileKey, Stanza};
@@ -48,8 +48,7 @@ impl Session {
     }
 
     pub fn lifetime_left(&self, now: Instant) -> Option<Duration> {
-        (!self.max_lifetime.is_zero())
-            .then(|| self.max_lifetime.saturating_sub(now.duration_since(self.unlocked_at)))
+        (!self.max_lifetime.is_zero()).then(|| self.max_lifetime.saturating_sub(now.duration_since(self.unlocked_at)))
     }
 
     pub fn memory_locked(&self) -> bool {
@@ -396,7 +395,11 @@ fn config_refs(cfg: &Config) -> Vec<stub::Ref> {
 /// stanza, or finds a malformed one of its own type, decides. Never inlined, so that the
 /// caller's `stack_zero` covers its frame.
 #[inline(never)]
-fn try_identities(identities: &[Loaded], wanted: &[stub::Ref], stanzas: &[Stanza]) -> Option<Result<FileKey, DecryptError>> {
+fn try_identities(
+    identities: &[Loaded],
+    wanted: &[stub::Ref],
+    stanzas: &[Stanza],
+) -> Option<Result<FileKey, DecryptError>> {
     identities.iter().filter(|i| wanted.contains(&i.reference)).find_map(|i| i.identity.unwrap_stanzas(stanzas))
 }
 

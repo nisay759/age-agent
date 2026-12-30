@@ -137,7 +137,12 @@ impl Connection {
     }
 
     /// With `epoch`, the agent refuses (`cancelled`) if it was locked or unlocked since.
-    pub fn unlock(&mut self, passphrase: &SecretString, timeout_s: Option<u64>, epoch: Option<u64>) -> Result<(), Error> {
+    pub fn unlock(
+        &mut self,
+        passphrase: &SecretString,
+        timeout_s: Option<u64>,
+        epoch: Option<u64>,
+    ) -> Result<(), Error> {
         self.send(&unlock_request(passphrase, timeout_s, epoch)?).map(|_| ())
     }
 
@@ -168,10 +173,9 @@ impl Connection {
     /// Returns the 16-byte file key for one file's stanzas.
     pub fn unwrap(&mut self, refs: &[String], stanzas: Vec<WireStanza>) -> Result<Zeroizing<Vec<u8>>, Error> {
         match self.call(serde_json::json!({"type": "unwrap", "refs": refs, "stanzas": stanzas}))? {
-            Response::FileKey { file_key } => B64
-                .decode(file_key.as_bytes())
-                .map(Zeroizing::new)
-                .map_err(|e| Error::Protocol(e.to_string())),
+            Response::FileKey { file_key } => {
+                B64.decode(file_key.as_bytes()).map(Zeroizing::new).map_err(|e| Error::Protocol(e.to_string()))
+            }
             r => Err(Error::Protocol(format!("unexpected reply {r:?}"))),
         }
     }
@@ -200,7 +204,11 @@ impl Connection {
 
 /// SEC-3: the passphrase goes from the caller's secret straight into one zeroized buffer, large
 /// enough to never be reallocated, which would leave a copy behind. `json!` would make another.
-fn unlock_request(passphrase: &SecretString, timeout_s: Option<u64>, epoch: Option<u64>) -> io::Result<Zeroizing<Vec<u8>>> {
+fn unlock_request(
+    passphrase: &SecretString,
+    timeout_s: Option<u64>,
+    epoch: Option<u64>,
+) -> io::Result<Zeroizing<Vec<u8>>> {
     #[derive(serde::Serialize)]
     struct Unlock<'a> {
         r#type: &'a str,

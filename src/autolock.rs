@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::thread;
 
 use futures_lite::StreamExt;
-use zbus::message::Type;
 use zbus::OwnedVariant;
-use zbus::{Connection, Message, MessageStream, MatchRule};
+use zbus::message::Type;
+use zbus::{Connection, MatchRule, Message, MessageStream};
 
 use crate::daemon::Daemon;
 
@@ -145,7 +145,10 @@ mod tests {
             m.insert("LockedHint".to_string(), OwnedVariant::try_from(zbus::Variant::from(v)).unwrap());
             (iface.to_string(), m, Vec::<String>::new())
         };
-        assert_eq!(classify(&signal(props, "PropertiesChanged", &body(SESSION_IFACE, true))), Some(Trigger::ScreenLock));
+        assert_eq!(
+            classify(&signal(props, "PropertiesChanged", &body(SESSION_IFACE, true))),
+            Some(Trigger::ScreenLock)
+        );
         assert_eq!(classify(&signal(props, "PropertiesChanged", &body(SESSION_IFACE, false))), None);
         assert_eq!(classify(&signal(props, "PropertiesChanged", &body("other.Iface", true))), None);
     }

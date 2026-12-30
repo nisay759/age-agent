@@ -16,12 +16,11 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY,
     ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, HWND,
-    INVALID_HANDLE_VALUE, LPARAM, LRESULT, LocalFree,
-    WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+    INVALID_HANDLE_VALUE, LPARAM, LRESULT, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    SE_KERNEL_OBJECT, SetSecurityInfo,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_KERNEL_OBJECT,
+    SetSecurityInfo,
 };
 use windows_sys::Win32::Security::Credentials::{
     CRED_PACK_GENERIC_CREDENTIALS, CREDUI_INFOW, CREDUIWIN_GENERIC, CredPackAuthenticationBufferW,
@@ -29,13 +28,12 @@ use windows_sys::Win32::Security::Credentials::{
 };
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorDacl, GetTokenInformation,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-    GetFileInformationByHandle, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
-    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+    GetFileInformationByHandle, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
@@ -51,13 +49,14 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Power::RegisterSuspendResumeNotification;
 use windows_sys::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, CreateProcessW, GetCurrentProcess, INFINITE, OpenProcess, PROCESS_INFORMATION, STARTUPINFOW, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE, SetEvent, TerminateProcess, WaitForMultipleObjects,
+    CreateEventW, CreateProcessW, GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW, SetEvent, TerminateProcess,
+    WaitForMultipleObjects,
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DispatchMessageW, GetMessageW, MSG,
-    RegisterClassW, WNDCLASSW,
+    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, RegisterClassW,
+    WNDCLASSW,
 };
 use windows_sys::core::{BOOL, GUID, PWSTR};
 use zeroize::Zeroizing;
@@ -424,7 +423,9 @@ impl Stream {
 
 fn is_pipe_end(e: &io::Error) -> bool {
     e.kind() == ErrorKind::ConnectionAborted
-        || [ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, ERROR_NO_DATA].map(|c| c as i32).contains(&e.raw_os_error().unwrap_or(0))
+        || [ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, ERROR_NO_DATA]
+            .map(|c| c as i32)
+            .contains(&e.raw_os_error().unwrap_or(0))
 }
 
 impl Read for &Stream {
@@ -697,17 +698,39 @@ pub fn credential_prompt(caption: &str, message: &str) -> io::Result<Option<Zero
     let (user, empty) = (wide("age-agent"), [0u16]);
     let mut in_len = 0u32;
     // SAFETY: size query; fails with ERROR_INSUFFICIENT_BUFFER and sets `in_len`.
-    unsafe { CredPackAuthenticationBufferW(CRED_PACK_GENERIC_CREDENTIALS, user.as_ptr(), empty.as_ptr(), null_mut(), &mut in_len) };
+    unsafe {
+        CredPackAuthenticationBufferW(
+            CRED_PACK_GENERIC_CREDENTIALS,
+            user.as_ptr(),
+            empty.as_ptr(),
+            null_mut(),
+            &mut in_len,
+        )
+    };
     let mut packed = vec![0u8; in_len as usize];
     // SAFETY: `packed` has `in_len` writable bytes.
     check(unsafe {
-        CredPackAuthenticationBufferW(CRED_PACK_GENERIC_CREDENTIALS, user.as_ptr(), empty.as_ptr(), packed.as_mut_ptr(), &mut in_len)
+        CredPackAuthenticationBufferW(
+            CRED_PACK_GENERIC_CREDENTIALS,
+            user.as_ptr(),
+            empty.as_ptr(),
+            packed.as_mut_ptr(),
+            &mut in_len,
+        )
     })?;
     let (mut package, mut out, mut out_len) = (0u32, null_mut(), 0u32);
     // SAFETY: all pointers are valid for the call; the output is owned by `CoTaskSecret`.
     let rc = unsafe {
         CredUIPromptForWindowsCredentialsW(
-            &info, 0, &mut package, packed.as_ptr().cast(), in_len, &mut out, &mut out_len, null_mut(), CREDUIWIN_GENERIC,
+            &info,
+            0,
+            &mut package,
+            packed.as_ptr().cast(),
+            in_len,
+            &mut out,
+            &mut out_len,
+            null_mut(),
+            CREDUIWIN_GENERIC,
         )
     };
     if rc == ERROR_CANCELLED {

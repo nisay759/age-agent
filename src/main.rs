@@ -299,7 +299,11 @@ fn load_with_prompt(path: &Path, passphrase: &mut Option<SecretString>) -> Resul
         };
     }
     for attempt in 0..client::UNLOCK_ATTEMPTS {
-        let msg = if attempt == 0 { format!("Passphrase for {}", path.display()) } else { "Wrong passphrase, try again.".into() };
+        let msg = if attempt == 0 {
+            format!("Passphrase for {}", path.display())
+        } else {
+            "Wrong passphrase, try again.".into()
+        };
         let typed = prompt::terminal(&msg)?;
         match identities::load(path, Some(&typed)) {
             Err(identities::LoadError::BadPassphrase) => {}

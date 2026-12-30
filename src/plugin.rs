@@ -98,7 +98,8 @@ impl Plugin {
             }
             r => r?,
         };
-        let bytes: [u8; 16] = key[..].try_into().map_err(|_| client::Error::Protocol("file key is not 16 bytes".into()))?;
+        let bytes: [u8; 16] =
+            key[..].try_into().map_err(|_| client::Error::Protocol("file key is not 16 bytes".into()))?;
         Ok(FileKey::init_with_mut(|k| k.copy_from_slice(&bytes)))
     }
 }

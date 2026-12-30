@@ -274,9 +274,7 @@ pub fn serve_assuan(
 /// `age-agent native-pinentry`: a pinentry on stdio backed by the Windows credential dialog.
 #[cfg(windows)]
 pub fn run_native_pinentry() -> io::Result<()> {
-    serve_assuan(io::stdin().lock(), &mut io::stdout().lock(), |title, desc| {
-        crate::sys::credential_prompt(title, desc)
-    })
+    serve_assuan(io::stdin().lock(), &mut io::stdout().lock(), crate::sys::credential_prompt)
 }
 
 #[cfg(test)]

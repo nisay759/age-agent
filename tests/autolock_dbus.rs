@@ -51,15 +51,24 @@ fn connect(bus: &Bus) -> Connection {
     zbus::block_on(async { zbus::connection::Builder::address(bus.addr.as_str()).build().await }).unwrap()
 }
 
-fn emit(conn: &Connection, path: &str, iface: &str, member: &str, body: &(impl serde::Serialize + zbus::zvariant::Type)) {
+fn emit(
+    conn: &Connection,
+    path: &str,
+    iface: &str,
+    member: &str,
+    body: &(impl serde::Serialize + zbus::zvariant::Type),
+) {
     zbus::block_on(conn.emit_signal(None::<&str>, path, iface, member, body)).unwrap();
 }
+
+/// The arguments of `Inhibit`: what, who, why, mode.
+type InhibitCall = (String, String, String, String);
 
 /// The part of logind's Manager that the daemon calls: `Inhibit` hands out the write end of a
 /// pipe, so the test can see whether the daemon still holds the inhibitor.
 #[derive(Clone, Default)]
 struct FakeLogind {
-    inhibits: Arc<Mutex<Vec<(String, String, String, String)>>>,
+    inhibits: Arc<Mutex<Vec<InhibitCall>>>,
     holders: Arc<Mutex<Vec<PipeReader>>>,
 }
 
@@ -74,7 +83,7 @@ impl FakeLogind {
 }
 
 impl FakeLogind {
-    fn inhibit_calls(&self) -> Vec<(String, String, String, String)> {
+    fn inhibit_calls(&self) -> Vec<InhibitCall> {
         self.inhibits.lock().unwrap().clone()
     }
 
@@ -136,10 +145,8 @@ fn setup_in(env: Env) -> Option<Setup> {
     let fake = FakeLogind::default();
     zbus::block_on(logind.object_server().at(LOGIN_PATH, fake.clone())).unwrap();
     zbus::block_on(logind.request_name("org.freedesktop.login1")).unwrap();
-    let daemon = env.spawn_daemon_with(&[
-        ("DBUS_SYSTEM_BUS_ADDRESS", &system.addr),
-        ("DBUS_SESSION_BUS_ADDRESS", &session.addr),
-    ]);
+    let daemon = env
+        .spawn_daemon_with(&[("DBUS_SYSTEM_BUS_ADDRESS", &system.addr), ("DBUS_SESSION_BUS_ADDRESS", &session.addr)]);
     let spoofer = connect(&system);
     let screensaver = connect(&session);
     Some(Setup { env, _buses: (system, session), _daemon: daemon, logind, fake, spoofer, screensaver })
@@ -174,7 +181,8 @@ impl Setup {
     fn warm_up(&self) {
         let t0 = Instant::now();
         loop {
-            let hit = self.time_to_lock(|| emit(&self.logind, SESSION_PATH, "org.freedesktop.login1.Session", "Lock", &()));
+            let hit =
+                self.time_to_lock(|| emit(&self.logind, SESSION_PATH, "org.freedesktop.login1.Session", "Lock", &()));
             if hit.is_some() {
                 return;
             }
@@ -198,20 +206,43 @@ fn every_lock_signal_locks_within_a_second() {
     s.warm_up();
 
     let session = "org.freedesktop.login1.Session";
-    let cases: Vec<(&str, Box<dyn Fn()>)> = vec![
+    type Trigger<'a> = Box<dyn Fn() + 'a>;
+    let cases: Vec<(&str, Trigger)> = vec![
         ("logind Session.Lock", Box::new(|| emit(&s.logind, SESSION_PATH, session, "Lock", &()))),
-        ("logind LockedHint=true", Box::new(|| {
-            emit(&s.logind, SESSION_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged", &locked_hint(true))
-        })),
-        ("logind PrepareForSleep(true)", Box::new(|| {
-            emit(&s.logind, LOGIN_PATH, "org.freedesktop.login1.Manager", "PrepareForSleep", &true)
-        })),
-        ("org.freedesktop.ScreenSaver ActiveChanged(true)", Box::new(|| {
-            emit(&s.screensaver, "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "ActiveChanged", &true)
-        })),
-        ("org.gnome.ScreenSaver ActiveChanged(true)", Box::new(|| {
-            emit(&s.screensaver, "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver", "ActiveChanged", &true)
-        })),
+        (
+            "logind LockedHint=true",
+            Box::new(|| {
+                emit(
+                    &s.logind,
+                    SESSION_PATH,
+                    "org.freedesktop.DBus.Properties",
+                    "PropertiesChanged",
+                    &locked_hint(true),
+                )
+            }),
+        ),
+        (
+            "logind PrepareForSleep(true)",
+            Box::new(|| emit(&s.logind, LOGIN_PATH, "org.freedesktop.login1.Manager", "PrepareForSleep", &true)),
+        ),
+        (
+            "org.freedesktop.ScreenSaver ActiveChanged(true)",
+            Box::new(|| {
+                emit(
+                    &s.screensaver,
+                    "/org/freedesktop/ScreenSaver",
+                    "org.freedesktop.ScreenSaver",
+                    "ActiveChanged",
+                    &true,
+                )
+            }),
+        ),
+        (
+            "org.gnome.ScreenSaver ActiveChanged(true)",
+            Box::new(|| {
+                emit(&s.screensaver, "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver", "ActiveChanged", &true)
+            }),
+        ),
     ];
     for (what, trigger) in cases {
         let t = s.time_to_lock(trigger).unwrap_or_else(|| panic!("{what} did not lock the agent"));
@@ -264,7 +295,8 @@ fn sleep_inhibitor_is_held_until_the_wipe() {
     assert_eq!((calls[0].0.as_str(), calls[0].1.as_str(), calls[0].3.as_str()), ("sleep", "age-agent", "delay"));
     assert!(s.fake.held(0), "inhibitor fd released before any suspend");
 
-    let t = s.time_to_lock(|| emit(&s.logind, LOGIN_PATH, sleep, "PrepareForSleep", &true)).expect("suspend did not lock");
+    let t =
+        s.time_to_lock(|| emit(&s.logind, LOGIN_PATH, sleep, "PrepareForSleep", &true)).expect("suspend did not lock");
     assert!(t < Duration::from_secs(1), "suspend lock took {t:?}");
     wait_for("the inhibitor to be released after the wipe", || !s.fake.held(0));
     assert_eq!(s.fake.inhibit_calls().len(), 1);
@@ -283,8 +315,7 @@ fn an_invalid_config_never_leaves_a_daemon_without_auto_lock() {
     let good = fs::read_to_string(&config).unwrap();
     fs::write(&config, format!("{good}\n[agent\n")).unwrap();
     for args in [&["daemon", "--foreground"][..], &["daemon"], &["unlock"]] {
-        let mut child =
-            env.command(AGE_AGENT).args(args).stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = env.command(AGE_AGENT).args(args).stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
         wait_for("age-agent to give up", || child.try_wait().unwrap().is_some());
         let out = child.wait_with_output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
