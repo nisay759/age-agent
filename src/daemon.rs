@@ -256,6 +256,9 @@ impl Daemon {
         if all.is_empty() {
             return Some(Response::error("no_identities", "the configured identity files hold no identities"));
         }
+        if let Err(e) = protocol::check_status_fits(all.iter().map(|i| i.recipient.as_str())) {
+            return Some(Response::error("internal", e));
+        }
         let mut inner = self.state();
         // Checked after the scrypt work, so a lock during either the prompt or the
         // decryption cancels this unlock. Without an epoch, other unlocks do not.

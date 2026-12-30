@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use age_agent::client::{self, Connection};
 use age_agent::config::{self, Config, IdentityEntry, Staged};
-use age_agent::{daemon, identities, prompt, stub, sys};
+use age_agent::{daemon, identities, prompt, protocol, stub, sys};
 use clap::{Parser, Subcommand};
 use secrecy::SecretString;
 
@@ -194,6 +194,7 @@ fn setup(force: bool, print_env: bool, files: &[String]) -> Result<ExitCode> {
         let mut cfg = Config::load()?;
         let mut passphrase: Option<SecretString> = None;
         let mut stubs = String::from("# Written by `age-agent setup`. Holds no secret.\n");
+        let mut recipients = Vec::new();
         cfg.identities.clear();
         for file in files {
             let path = config::canonical(&config::expand_tilde(file)?)?;
@@ -206,8 +207,10 @@ fn setup(force: bool, print_env: bool, files: &[String]) -> Result<ExitCode> {
                 stubs += &format!("# recipient: {}\n{}\n", l.recipient, stub::encode(&l.reference));
                 refs.push(stub::ref_hex(&l.reference));
             }
+            recipients.extend(loaded.into_iter().map(|l| l.recipient));
             cfg.identities.push(IdentityEntry { file: tilde(&path), refs });
         }
+        protocol::check_status_fits(recipients.iter().map(String::as_str))?;
         let dir = stubs_path.parent().expect("stub path has a parent");
         fs::create_dir_all(dir)?;
         // Both are written in full before either is put in place.

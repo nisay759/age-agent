@@ -144,3 +144,37 @@ fn encrypted_files_must_share_a_passphrase() {
     on_a_terminal(&env, &["unlock"]);
     assert_eq!(env.connect().status().unwrap().recipients.len(), 3);
 }
+
+/// SEC-6: a session that does not fit in a `status` reply is refused up front, by `setup` and,
+/// for a file that grew since, by `unlock`. Just below the limit, everything works.
+#[test]
+fn too_many_identities_are_refused_not_hidden() {
+    let env = Env::new("setup-many");
+    let file = env.root.join("plain");
+    let write = |ids: &[age::pq::Identity]| {
+        let lines: Vec<_> =
+            ids.iter().map(|i| age::secrecy::ExposeSecret::expose_secret(&i.to_string()).to_owned()).collect();
+        fs::write(&file, lines.join("\n")).unwrap();
+    };
+    let ids: Vec<_> = (0..34).map(|_| age::pq::Identity::generate()).collect();
+    write(&ids);
+    let before = (snapshot(&env.stubs_file()), snapshot(&config_file(&env)));
+    let out = setup(&env, &file);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success() && err.contains("too many identities (34)"), "{err}");
+    assert_eq!((snapshot(&env.stubs_file()), snapshot(&config_file(&env))), before);
+
+    write(&ids[..33]);
+    ok_stdout(setup(&env, &file));
+    let _d = env.spawn_daemon();
+    let mut c = env.connect();
+    c.unlock(&env.secret(), None, None).unwrap();
+    let st = c.status().unwrap();
+    assert_eq!((st.locked, st.recipients.len()), (false, 33));
+
+    c.lock().unwrap();
+    write(&ids);
+    let err = c.unlock(&env.secret(), None, None).unwrap_err().to_string();
+    assert!(err.contains("too many identities (34)"), "{err}");
+    assert!(c.status().unwrap().locked);
+}
