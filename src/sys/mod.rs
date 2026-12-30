@@ -2,7 +2,7 @@
 //! transport (Unix socket or named pipe) with its peer checks, and the Windows UI and
 //! notification calls. Each platform file exposes the same names.
 //!
-//! - `harden_process`, `LockedRegion`, `terminate`
+//! - `harden_process`, `LockedRegion`, `terminate`, `same_file`
 //! - `Stream` (`Read + Write`, `try_clone`, `shutdown`, `set_read_timeout`), `connect`,
 //!   `peer_is_us`, `peer_hung_up`
 //! - `Listener::bind` / `accept`, `remove_endpoint`

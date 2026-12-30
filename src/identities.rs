@@ -96,6 +96,13 @@ pub fn is_encrypted(path: &Path) -> io::Result<bool> {
     Ok(head.starts_with(ENCRYPTED_MAGIC) || head.starts_with(ARMOR_MAGIC))
 }
 
+/// Whether the file is encrypted or has a private key line, i.e. is no plugin stub file.
+pub fn holds_secrets(path: &Path) -> io::Result<bool> {
+    let text = Zeroizing::new(std::fs::read(path)?);
+    let is_key = |l: &[u8]| l.get(..15).is_some_and(|p| p.eq_ignore_ascii_case(b"AGE-SECRET-KEY-"));
+    Ok(is_encrypted(path)? || identity_lines(&text).any(|(_, l)| is_key(l)))
+}
+
 /// Reads and, when needed, decrypts an identity file. The passphrase is only used here.
 pub fn read(path: &Path, passphrase: Option<&SecretString>) -> Result<Plaintext, LoadError> {
     let other = |e: &dyn std::fmt::Display| LoadError::Other(format!("{}: {e}", path.display()));

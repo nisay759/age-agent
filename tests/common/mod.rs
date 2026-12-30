@@ -76,7 +76,7 @@ impl Env {
         if let Some(p) = &pq {
             text += &format!("# post-quantum\n{}\n", p.secret_key);
         }
-        write_encrypted(&id_file, &text);
+        write_encrypted(&id_file, &text, PASSPHRASE);
 
         let reference = stub::reference(&recipient.to_string());
         let pass_file = fixtures.join("pass.txt");
@@ -125,7 +125,7 @@ impl Env {
 
     /// Replaces the contents of the passphrase-encrypted identity file.
     pub fn write_identities(&self, text: &str) {
-        write_encrypted(&self.home.join("identities"), text);
+        write_encrypted(&self.home.join("identities"), text, PASSPHRASE);
     }
 
     pub fn set_prompt_mode(&self, mode: &str) {
@@ -212,8 +212,48 @@ impl Env {
     }
 }
 
-fn write_encrypted(path: &Path, text: &str) {
-    let e = Encryptor::with_user_passphrase(SecretString::from(PASSPHRASE.to_owned()));
+/// Runs its arguments on a new pseudo-terminal and types the passphrases (argv[1], one per
+/// line) at successive prompts, repeating the last. Prints what the terminal showed and exits
+/// like the command.
+const ON_A_TERMINAL: &str = r#"
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[2], sys.argv[2:])
+typed = sys.argv[1].split("\n")
+shown, answered = b"", 0
+while True:
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    shown += data
+    while shown.count(b"Passphrase: ") > answered:
+        os.write(fd, typed[min(answered, len(typed) - 1)].encode() + b"\n")
+        answered += 1
+sys.stdout.buffer.write(shown)
+sys.stdout.flush()
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+"#;
+
+/// Runs age-agent on a terminal, typing `passphrases`; stdout is what the terminal showed.
+pub fn typing(env: &Env, passphrases: &[&str], args: &[&str]) -> Output {
+    let mut c = env.command("python3");
+    c.args(["-I", "-c", ON_A_TERMINAL, &passphrases.join("\n"), AGE_AGENT]).args(args);
+    c.stdin(Stdio::null()).output().unwrap()
+}
+
+/// Like `typing` with the right passphrase, for a command that must succeed.
+pub fn on_a_terminal(env: &Env, args: &[&str]) -> String {
+    let out = typing(env, &[PASSPHRASE], args);
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+pub fn write_encrypted(path: &Path, text: &str, passphrase: &str) {
+    let e = Encryptor::with_user_passphrase(SecretString::from(passphrase.to_owned()));
     let mut buf = Vec::new();
     let mut w = e.wrap_output(&mut buf).unwrap();
     w.write_all(text.as_bytes()).unwrap();

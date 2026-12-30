@@ -5,8 +5,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use age_agent::client::{self, Connection};
-use age_agent::config::{self, Config, IdentityEntry};
-use age_agent::{daemon, identities, prompt, stub};
+use age_agent::config::{self, Config, IdentityEntry, Staged};
+use age_agent::{daemon, identities, prompt, stub, sys};
 use clap::{Parser, Subcommand};
 use secrecy::SecretString;
 
@@ -190,6 +190,7 @@ fn setup(force: bool, print_env: bool, files: &[String]) -> Result<ExitCode> {
         if stubs_path.exists() && !force {
             return Err(format!("{} exists; use --force to overwrite", stubs_path.display()).into());
         }
+        check_outputs(&stubs_path, files)?;
         let mut cfg = Config::load()?;
         let mut passphrase: Option<SecretString> = None;
         let mut stubs = String::from("# Written by `age-agent setup`. Holds no secret.\n");
@@ -209,13 +210,16 @@ fn setup(force: bool, print_env: bool, files: &[String]) -> Result<ExitCode> {
         }
         let dir = stubs_path.parent().expect("stub path has a parent");
         fs::create_dir_all(dir)?;
-        fs::write(&stubs_path, stubs)?;
+        // Both are written in full before either is put in place.
+        let new_stubs = Staged::new(&stubs_path, &stubs)?;
+        let new_config = Staged::new(&config::config_path()?, &cfg.to_toml()?)?;
+        new_stubs.commit()?;
+        new_config.commit()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&stubs_path, fs::Permissions::from_mode(0o644))?;
         }
-        cfg.save()?;
         println!("wrote {} and {}", stubs_path.display(), config::config_path()?.display());
         lock_running_agent();
     } else if !print_env {
@@ -225,6 +229,34 @@ fn setup(force: bool, print_env: bool, files: &[String]) -> Result<ExitCode> {
         print_env_lines(&stubs_path);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// SET-2: setup never modifies an identity file, not even with `--force`. Refuses when an
+/// output is one of the inputs (the same path, a symlink or a hard link), and when the stub
+/// file about to be replaced holds identities, which may be the only copy.
+fn check_outputs(stubs_path: &Path, files: &[String]) -> Result<()> {
+    for out in [stubs_path, &config::config_path()?] {
+        if !out.exists() {
+            continue;
+        }
+        for file in files {
+            if sys::same_file(out, &config::expand_tilde(file)?)? {
+                return Err(format!(
+                    "{file} is the same file as {}, which setup would overwrite; move the identity file elsewhere",
+                    out.display()
+                )
+                .into());
+            }
+        }
+    }
+    if stubs_path.exists() && identities::holds_secrets(stubs_path)? {
+        return Err(format!(
+            "{} holds identities, not stubs; move it elsewhere before running setup",
+            stubs_path.display()
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// An unlocked daemon still serves the identities it loaded before `setup`. Locking it makes

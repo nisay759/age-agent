@@ -69,7 +69,7 @@ Must items make the first release; Should items follow in 1.x; Could items wait 
 | ID | Requirement | Priority |
 | --- | --- | --- |
 | SET-1 | `age-agent setup <identity-file>…` asks the passphrase once, derives each identity's public recipient, and writes one `AGE-PLUGIN-AGENT-1…` stub per identity to `~/.config/age-agent/identities.txt`, each preceded by a `# recipient: age1…` comment | Must |
-| SET-2 | Setup records the mapping "stub reference → identity file" in `~/.config/age-agent/config.toml`. It never modifies or copies the at-rest identity file. If a daemon is running and unlocked, setup then locks it, so that the next use loads the new identities; when that fails, setup warns and still succeeds. It never unlocks and never sends the daemon a passphrase | Must |
+| SET-2 | Setup records the mapping "stub reference → identity file" in `~/.config/age-agent/config.toml`. It never modifies or copies the at-rest identity file: it refuses, even with `--force`, when an output is one of the inputs (same path, symlink or hard link) or when the stub file to replace holds identities. Outputs are replaced atomically, keeping a symlink at their path. If a daemon is running and unlocked, setup then locks it, so that the next use loads the new identities; when that fails, setup warns and still succeeds. It never unlocks and never sends the daemon a passphrase | Must |
 | SET-3 | Several identity files, and several identities per file, are supported | Must |
 | SET-4 | `age-agent setup --print-env` prints the shell lines to add, e.g. `export PASSAGE_IDENTITIES_FILE=…` | Should |
 | UNL-1 | `age-agent unlock [--timeout DURATION]` prompts on the terminal and loads every configured identity file | Must |
