@@ -19,7 +19,7 @@ use crate::protocol::WireStanza;
 use crate::{prompt, stub};
 
 /// Stanza types the daemon can unwrap. Anything else is ignored, as the plugin spec requires.
-const SUPPORTED: &[&str] = &["X25519"];
+const SUPPORTED: &[&str] = &["X25519", "mlkem768x25519"];
 
 pub struct Handler;
 

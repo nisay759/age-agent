@@ -27,7 +27,7 @@ fn scan(roots: &[std::path::PathBuf], needles: &[Vec<u8>], hits: &Mutex<Vec<Stri
 
 #[test]
 fn nothing_secret_ever_touches_disk() {
-    let e = Env::new("sec-plaintext");
+    let e = Env::mixed("sec-plaintext");
     let bin_dir = std::path::Path::new(AGE_AGENT).parent().unwrap().to_owned();
     // SAFETY: the only test in this binary, so no other thread touches the environment.
     unsafe {
@@ -37,8 +37,10 @@ fn nothing_secret_ever_touches_disk() {
         env::set_var("PATH", format!("{}:{}", bin_dir.display(), env::var("PATH").unwrap()));
     }
 
+    let pq = e.pq.as_ref().unwrap();
     // The at-rest file legitimately holds the (encrypted) key; the needles are plaintext forms.
-    let needles = vec![e.secret_key.clone().into_bytes(), PASSPHRASE.as_bytes().to_vec(), b"AGE-SECRET-KEY-1".to_vec()];
+    let needles = vec![e.secret_key.clone().into_bytes(), PASSPHRASE.as_bytes().to_vec(), b"AGE-SECRET-KEY-1".to_vec(),
+        pq.secret_key.clone().into_bytes(), b"AGE-SECRET-KEY-PQ-1".to_vec()];
     let roots = vec![e.home.clone(), e.run.clone()];
     let hits = Arc::new(Mutex::new(Vec::new()));
     let stop = Arc::new(AtomicBool::new(false));
@@ -53,10 +55,12 @@ fn nothing_secret_ever_touches_disk() {
     };
 
     let ct = e.ciphertext(b"payload");
+    let pq_ct = encrypt_to(&pq.recipient, b"pq payload");
     // Auto-start, pinentry unlock, repeated use, lock, re-unlock, wrong passphrase, stop.
     assert_eq!(decrypt_via_plugin(&e.stub, &ct).unwrap(), b"payload");
     for _ in 0..5 {
         decrypt_via_plugin(&e.stub, &ct).unwrap();
+        assert_eq!(decrypt_via_plugin(&pq.stub, &pq_ct).unwrap(), b"pq payload");
     }
     let mut c = e.connect();
     c.lock().unwrap();

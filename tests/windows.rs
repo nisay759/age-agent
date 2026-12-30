@@ -2,6 +2,7 @@
 //! `examples/age_decrypt` (the `age` crate's plugin client, no terminal, like a GUI) with
 //! `examples/fake_pinentry`. Each test runs its own agent through `AGE_AGENT_INSTANCE`.
 #![cfg(windows)]
+#![allow(deprecated)] // classic X25519 recipients must keep working
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -10,9 +11,12 @@ use std::time::{Duration, Instant};
 use std::{fs, iter, thread};
 
 use age::secrecy::{ExposeSecret, SecretString};
-use age::{Encryptor, x25519};
+use age::{Encryptor, pq, x25519};
 use age_agent::client::Connection;
+use age_agent::protocol::WireStanza;
 use age_agent::{stub, sys};
+use age_core::format::FileKey;
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
 
 const PASSPHRASE: &str = "correct horse battery staple";
 const AGE_AGENT: &str = env!("CARGO_BIN_EXE_age-agent");
@@ -39,6 +43,10 @@ struct Env {
     instance: String,
     pipe: PathBuf,
     recipient: x25519::Recipient,
+    /// The identity file holds a classic identity and then this post-quantum one.
+    pq: pq::Recipient,
+    /// The plaintext of the identity file.
+    secrets: String,
 }
 
 impl Env {
@@ -56,10 +64,13 @@ impl Env {
 
         let id = x25519::Identity::generate();
         let recipient = id.to_public();
+        let pq_id = pq::Identity::generate();
+        let pq = pq_id.to_public();
+        let secrets = format!("{}\n# post-quantum\n{}\n", id.to_string().expose_secret(), pq_id.to_string().expose_secret());
         let e = Encryptor::with_user_passphrase(SecretString::from(PASSPHRASE.to_owned()));
         let mut buf = Vec::new();
         let mut w = e.wrap_output(&mut buf).unwrap();
-        w.write_all(format!("{}\n", id.to_string().expose_secret()).as_bytes()).unwrap();
+        w.write_all(secrets.as_bytes()).unwrap();
         w.finish().unwrap();
         let id_file = home.join("identities");
         fs::write(&id_file, buf).unwrap();
@@ -69,25 +80,26 @@ impl Env {
         fs::write(fixtures.join("pass.txt"), PASSPHRASE).unwrap();
         fs::write(fixtures.join("delay"), "0").unwrap();
 
-        let reference = stub::reference(&recipient.to_string());
+        let (reference, pq_ref) = (stub::reference(&recipient.to_string()), stub::reference(&pq.to_string()));
         fs::write(
             cfg_home.join("age-agent/config.toml"),
             format!(
-                "[[identity]]\nfile = '{}'\nrefs = ['{}']\n[prompt]\nmode = 'pinentry'\npinentry = '{}'\n{extra}",
+                "[[identity]]\nfile = '{}'\nrefs = ['{}', '{}']\n[prompt]\nmode = 'pinentry'\npinentry = '{}'\n{extra}",
                 id_file.display(),
                 stub::ref_hex(&reference),
+                stub::ref_hex(&pq_ref),
                 pinentry.display()
             ),
         )
         .unwrap();
         fs::write(
             cfg_home.join("age-agent/identities.txt"),
-            format!("# recipient: {recipient}\n{}\n", stub::encode(&reference)),
+            format!("# recipient: {recipient}\n{}\n# recipient: {pq}\n{}\n", stub::encode(&reference), stub::encode(&pq_ref)),
         )
         .unwrap();
         let instance = format!("test-{name}-{}", std::process::id());
         let pipe = PathBuf::from(format!(r"\\.\pipe\age-agent-{}-{instance}", sys::current_sid().unwrap()));
-        Env { root, cfg_home, fixtures, instance, pipe, recipient }
+        Env { root, cfg_home, fixtures, instance, pipe, recipient, pq, secrets }
     }
 
     fn command(&self, bin: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -128,6 +140,31 @@ impl Env {
         w.finish().unwrap();
         let p = self.root.join(format!("{}.age", msg.len()));
         fs::write(&p, buf).unwrap();
+        p
+    }
+
+    /// Encrypts to `recipients` with `AGE_AGENT_TEST_CLIENT`, or with the `age` crate.
+    fn encrypted_to(&self, name: &str, recipients: &[String], msg: &str) -> PathBuf {
+        let p = self.root.join(format!("{name}.age"));
+        if let Some(client) = std::env::var_os("AGE_AGENT_TEST_CLIENT") {
+            // A file, as many PQ recipients overflow the 32 KiB Windows command line.
+            let (list, plain) = (self.root.join("recipients.txt"), self.root.join("plain"));
+            fs::write(&list, recipients.join("\n")).unwrap();
+            fs::write(&plain, msg).unwrap();
+            ok_stdout(self.command(client).arg("-R").arg(list).arg("-o").arg(&p).arg(plain).output().unwrap());
+            return p;
+        }
+        let parsed: Vec<Box<dyn age::Recipient>> = recipients
+            .iter()
+            .map(|r| match r.parse::<pq::Recipient>() {
+                Ok(r) => Box::new(r) as _,
+                Err(_) => Box::new(r.parse::<x25519::Recipient>().unwrap()) as _,
+            })
+            .collect();
+        let e = Encryptor::with_recipients(parsed.iter().map(|r| &**r)).unwrap();
+        let mut w = e.wrap_output(fs::File::create(&p).unwrap()).unwrap();
+        w.write_all(msg.as_bytes()).unwrap();
+        w.finish().unwrap();
         p
     }
 
@@ -434,4 +471,133 @@ fn native_pinentry_speaks_assuan() {
         assert!(line.starts_with("OK"), "{cmd}: {line}");
     }
     assert!(p.wait().unwrap().success());
+}
+
+/// Post-quantum and classic files through one agent and one prompt, up to a header that takes
+/// most of a 64 KiB message on the pipe (SEC-6).
+#[test]
+fn pq_and_classic_files_share_one_prompt() {
+    let env = Env::new("pq-files");
+    let (laptop, classic) = (env.pq.to_string(), env.recipient.to_string());
+    let phone = pq::Identity::generate().to_public().to_string();
+    let mut many = vec![phone.clone(); 35];
+    many.push(laptop.clone());
+    for (name, to) in [
+        ("pq", vec![laptop.clone()]),
+        ("classic", vec![classic]),
+        ("phone-first", vec![phone.clone(), laptop.clone()]),
+        ("laptop-first", vec![laptop.clone(), phone.clone()]),
+        ("many", many),
+    ] {
+        let file = env.encrypted_to(name, &to, "hello pq");
+        let header = String::from_utf8_lossy(&fs::read(&file).unwrap()).into_owned();
+        let expected = if name == "classic" { 0 } else { to.len() };
+        assert_eq!(header.matches("-> mlkem768x25519 ").count(), expected, "{name}");
+        assert_eq!(ok_stdout(env.decrypt(&file)), "hello pq", "{name}");
+        assert_eq!(env.prompts(), 1, "{name}: only the first decryption may prompt");
+    }
+    assert!(env.connect().status().unwrap().memory_locked);
+
+    let out = env.decrypt(&env.encrypted_to("not-for-us", &[phone], "secret"));
+    assert!(!out.status.success() && out.stdout.is_empty());
+
+    // LCK-1: a lock wipes the post-quantum identity too.
+    env.connect().lock().unwrap();
+    let file = env.encrypted_to("after-lock", &[laptop], "hello again");
+    fs::write(env.fixtures.join("pass.txt"), "wrong").unwrap();
+    assert!(!env.decrypt(&file).status.success());
+    assert!(env.locked());
+    fs::write(env.fixtures.join("pass.txt"), PASSPHRASE).unwrap();
+    assert_eq!(ok_stdout(env.decrypt(&file)), "hello again");
+}
+
+/// STA-1, DEC-1 and DEC-2 for post-quantum identities over the pipe.
+#[test]
+fn pq_status_and_unwrap_over_the_pipe() {
+    use age::Recipient;
+    let env = Env::new("pq-pipe");
+    let _d = env.spawn_daemon();
+    env.unlock();
+    let mut c = env.connect();
+    assert_eq!(c.status().unwrap().recipients, [env.recipient.to_string(), env.pq.to_string()]);
+
+    let key = FileKey::new(Box::new([5; 16]));
+    let wire = |r: &dyn Recipient| -> Vec<WireStanza> {
+        let to_wire = |s: age_core::format::Stanza| WireStanza { kind: s.tag, args: s.args, body: B64.encode(&s.body) };
+        r.wrap_file_key(&key).unwrap().0.into_iter().map(to_wire).collect()
+    };
+    let refs = |r: String| vec![stub::ref_hex(&stub::reference(&r))];
+    let (classic_ref, pq_ref) = (refs(env.recipient.to_string()), refs(env.pq.to_string()));
+    let post = wire(&env.pq);
+    assert_eq!(&c.unwrap(&pq_ref, post.clone()).unwrap()[..], key.expose_secret());
+    let mut code = |refs: &[String], stanzas| c.unwrap(refs, stanzas).err().and_then(|e| e.code().map(str::to_owned));
+    assert_eq!(code(&classic_ref, post.clone()).as_deref(), Some("no_match"));
+    let mut malformed = post;
+    malformed[0].args[0].truncate(100);
+    assert_eq!(code(&pq_ref, malformed).as_deref(), Some("malformed"));
+}
+
+/// `setup` parses post-quantum keys on the main thread, whose stack is only 1 MiB here.
+#[test]
+fn setup_writes_a_stub_per_identity_of_either_kind() {
+    let env = Env::new("pq-setup");
+    let stubs_file = env.cfg_home.join("age-agent/identities.txt");
+    let by_hand = fs::read_to_string(&stubs_file).unwrap();
+    // A plain identity file, so that setup needs no terminal; CRLF, as Windows editors save it.
+    let plain = env.root.join("home").join("plain-identities");
+    fs::write(&plain, env.secrets.replace('\n', "\r\n")).unwrap();
+    ok_stdout(env.command(AGE_AGENT).args(["setup", "--force"]).arg(&plain).stdin(Stdio::null()).output().unwrap());
+    let stubs = fs::read_to_string(&stubs_file).unwrap();
+    assert_eq!(stubs.lines().skip(1).collect::<Vec<_>>(), by_hand.lines().collect::<Vec<_>>());
+
+    // The config and stubs `setup` wrote serve a post-quantum file.
+    let file = env.encrypted_to("after-setup", &[env.pq.to_string()], "set up");
+    assert_eq!(ok_stdout(env.decrypt(&file)), "set up");
+}
+
+/// SET-2 over the pipe: `setup` locks an unlocked agent so that it loads new identities, and
+/// leaves an absent or locked one alone. An identity the config gained any other way is `stale`.
+#[test]
+fn identities_added_while_unlocked() {
+    const LOCKED_LINE: &str = "locked the running agent";
+    let env = Env::new("stale");
+    let plain = env.root.join("home").join("plain-identities");
+    let setup = |instance: &str, text: &str| {
+        fs::write(&plain, text).unwrap();
+        let mut c = env.command(AGE_AGENT);
+        c.args(["setup", "--force"]).arg(&plain).env("AGE_AGENT_INSTANCE", instance).stdin(Stdio::null());
+        let out = c.output().unwrap();
+        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+        ok_stdout(out).contains(LOCKED_LINE)
+    };
+    let new_key = |text: &str| {
+        let id = pq::Identity::generate();
+        (id.to_public().to_string(), format!("{text}{}\n", id.to_string().expose_secret()))
+    };
+
+    assert!(!setup(&env.instance, &env.secrets), "no daemon to lock");
+    assert!(Connection::connect_to(env.pipe.clone()).is_err(), "setup must not start a daemon");
+    let _d = env.spawn_daemon();
+    assert!(!setup(&env.instance, &env.secrets), "already locked");
+
+    env.unlock();
+    let (first, text) = new_key(&env.secrets);
+    assert!(setup(&env.instance, &text));
+    assert!(env.locked());
+    env.unlock();
+    let file = env.encrypted_to("first", &[first], "first");
+    assert_eq!(ok_stdout(env.decrypt(&file)), "first");
+
+    // Under another instance name, setup updates the config without reaching our daemon.
+    let (second, text) = new_key(&text);
+    assert!(!setup(&format!("{}-other", env.instance), &text));
+    let file = env.encrypted_to("second", &[second], "second");
+    let out = env.decrypt(&file);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success() && err.contains("unlocked before this identity was added; run `age-agent lock`"), "{err}");
+    assert_eq!(env.prompts(), 0);
+    // The advice in the message works: one prompt, then the new identity is there.
+    assert!(env.command(AGE_AGENT).arg("lock").status().unwrap().success());
+    assert_eq!(ok_stdout(env.decrypt(&file)), "second");
+    assert_eq!(env.prompts(), 1);
 }

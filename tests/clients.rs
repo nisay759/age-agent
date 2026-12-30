@@ -11,23 +11,6 @@ use std::{fs, thread};
 use age_agent::client::Connection;
 use common::*;
 
-fn have(bin: &str) -> bool {
-    let found = std::process::Command::new("sh")
-        .args(["-c", &format!("command -v {bin}")])
-        .stdout(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !found {
-        eprintln!("SKIPPED: {bin} not installed");
-    }
-    found
-}
-
-fn ok_stdout(out: Output) -> String {
-    assert!(out.status.success(), "client failed: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8(out.stdout).unwrap()
-}
-
 fn encrypted_file(env: &Env, msg: &str) -> String {
     let f = env.root.join("secret.age");
     fs::write(&f, env.ciphertext(msg.as_bytes())).unwrap();

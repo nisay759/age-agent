@@ -1,15 +1,16 @@
 //! Shared fixtures: an isolated HOME/XDG tree, an encrypted identity, a fake pinentry.
 #![allow(dead_code)]
+#![allow(deprecated)] // classic X25519 recipients must keep working
 
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use std::{fs, iter, thread};
 
 use age::secrecy::{ExposeSecret, SecretString};
-use age::{Decryptor, Encryptor, x25519};
+use age::{Decryptor, Encryptor, pq, x25519};
 use age_agent::client::Connection;
 use age_agent::stub;
 
@@ -26,12 +27,31 @@ pub struct Env {
     pub secret_key: String,
     pub recipient: x25519::Recipient,
     pub stub: String,
+    /// The post-quantum identity next to the classic one in the identity file; `None` in an
+    /// `Env::new`, whose file is classic only, as before PQ support.
+    pub pq: Option<PqIdentity>,
     pub pass_file: PathBuf,
     pub pinentry_log: PathBuf,
 }
 
+pub struct PqIdentity {
+    pub secret_key: String,
+    pub recipient: pq::Recipient,
+    pub stub: String,
+}
+
 impl Env {
+    /// An identity file with one classic identity.
     pub fn new(name: &str) -> Env {
+        Self::build(name, false)
+    }
+
+    /// An identity file with a classic and a post-quantum identity.
+    pub fn mixed(name: &str) -> Env {
+        Self::build(name, true)
+    }
+
+    fn build(name: &str, with_pq: bool) -> Env {
         // Not under target/: some sandbox filesystems let connect() succeed on dead socket files.
         let root = std::env::temp_dir().join(format!("age-agent-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -45,13 +65,18 @@ impl Env {
         let id = x25519::Identity::generate();
         let secret_key = id.to_string().expose_secret().to_owned();
         let recipient = id.to_public();
+        let pq = with_pq.then(|| {
+            let id = pq::Identity::generate();
+            let recipient = id.to_public();
+            let stub = stub::encode(&stub::reference(&recipient.to_string()));
+            PqIdentity { secret_key: id.to_string().expose_secret().to_owned(), recipient, stub }
+        });
         let id_file = home.join("identities");
-        let e = Encryptor::with_user_passphrase(SecretString::from(PASSPHRASE.to_owned()));
-        let mut buf = Vec::new();
-        let mut w = e.wrap_output(&mut buf).unwrap();
-        w.write_all(format!("{secret_key}\n").as_bytes()).unwrap();
-        w.finish().unwrap();
-        fs::write(&id_file, buf).unwrap();
+        let mut text = format!("{secret_key}\n");
+        if let Some(p) = &pq {
+            text += &format!("# post-quantum\n{}\n", p.secret_key);
+        }
+        write_encrypted(&id_file, &text);
 
         let reference = stub::reference(&recipient.to_string());
         let pass_file = fixtures.join("pass.txt");
@@ -82,9 +107,13 @@ impl Env {
         )
         .unwrap();
         let stub = stub::encode(&reference);
-        fs::write(cfg_home.join("age-agent/identities.txt"), format!("# recipient: {recipient}\n{stub}\n")).unwrap();
+        let mut stubs = format!("# recipient: {recipient}\n{stub}\n");
+        if let Some(p) = &pq {
+            stubs += &format!("# recipient: {}\n{}\n", p.recipient, p.stub);
+        }
+        fs::write(cfg_home.join("age-agent/identities.txt"), stubs).unwrap();
         Env {
-            stub,
+            stub, pq,
             root, home, cfg_home, run, fixtures, secret_key, recipient, pass_file, pinentry_log,
         }
     }
@@ -92,6 +121,11 @@ impl Env {
     /// The plugin identity file `setup` would have written.
     pub fn stubs_file(&self) -> PathBuf {
         self.cfg_home.join("age-agent/identities.txt")
+    }
+
+    /// Replaces the contents of the passphrase-encrypted identity file.
+    pub fn write_identities(&self, text: &str) {
+        write_encrypted(&self.home.join("identities"), text);
     }
 
     pub fn set_prompt_mode(&self, mode: &str) {
@@ -168,14 +202,54 @@ impl Env {
         SecretString::from(PASSPHRASE.to_owned())
     }
 
-    pub fn ciphertext(&self, msg: &[u8]) -> Vec<u8> {
-        let e = Encryptor::with_recipients(iter::once(&self.recipient as &dyn age::Recipient)).unwrap();
-        let mut buf = Vec::new();
-        let mut w = e.wrap_output(&mut buf).unwrap();
-        w.write_all(msg).unwrap();
-        w.finish().unwrap();
-        buf
+    /// The PQ recipient of an `Env::mixed`.
+    pub fn pq_recipient(&self) -> &pq::Recipient {
+        &self.pq.as_ref().expect("Env::mixed").recipient
     }
+
+    pub fn ciphertext(&self, msg: &[u8]) -> Vec<u8> {
+        encrypt_to(&self.recipient, msg)
+    }
+}
+
+fn write_encrypted(path: &Path, text: &str) {
+    let e = Encryptor::with_user_passphrase(SecretString::from(PASSPHRASE.to_owned()));
+    let mut buf = Vec::new();
+    let mut w = e.wrap_output(&mut buf).unwrap();
+    w.write_all(text.as_bytes()).unwrap();
+    w.finish().unwrap();
+    fs::write(path, buf).unwrap();
+}
+
+pub fn encrypt_to(recipient: &dyn age::Recipient, msg: &[u8]) -> Vec<u8> {
+    let e = Encryptor::with_recipients(iter::once(recipient)).unwrap();
+    let mut buf = Vec::new();
+    let mut w = e.wrap_output(&mut buf).unwrap();
+    w.write_all(msg).unwrap();
+    w.finish().unwrap();
+    buf
+}
+
+/// Whether a client is installed; tests that need it skip otherwise. With
+/// `AGE_AGENT_REQUIRE_CLIENTS=1` a missing client is a failure, so that a green run is known to
+/// have exercised the real clients.
+pub fn have(bin: &str) -> bool {
+    let found = Command::new("sh")
+        .args(["-c", &format!("command -v {bin}")])
+        .stdout(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !found {
+        let required = std::env::var_os("AGE_AGENT_REQUIRE_CLIENTS").is_some_and(|v| !v.is_empty() && v != "0");
+        assert!(!required, "{bin} is not installed, and AGE_AGENT_REQUIRE_CLIENTS is set");
+        eprintln!("SKIPPED: {bin} not installed");
+    }
+    found
+}
+
+pub fn ok_stdout(out: Output) -> String {
+    assert!(out.status.success(), "client failed: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
 }
 
 impl Drop for Env {

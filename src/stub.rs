@@ -70,6 +70,22 @@ mod tests {
         assert_eq!(ref_from_hex(&ref_hex(&r)), Some(r));
     }
 
+    /// A PQ recipient is ~1960 characters, but its stub is as short as a classic one. The
+    /// recipient is age's own test vector and both references were computed independently
+    /// (sha256sum), so stubs written by earlier versions stay valid.
+    #[test]
+    fn pq_round_trip() {
+        const PQ: &str = include_str!("../tests/data/pq_recipient.txt");
+        let pq = PQ.trim_end();
+        assert!(pq.starts_with("age1pq1") && pq.len() > 1900);
+        let r = reference(pq);
+        assert_eq!(ref_hex(&r), "a091dd7e0ee9d62b75173dcc98441a04");
+        assert_eq!(decode(&encode(&r)), Ok(r));
+        let classic = reference("age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq");
+        assert_eq!(ref_hex(&classic), "5559c6037d920c10a273ec75a9fdd4c9");
+        assert_eq!(encode(&r).len(), encode(&classic).len());
+    }
+
     #[test]
     fn rejects_bad_input() {
         assert!(decode("AGE-PLUGIN-AGENT-1QQ").is_err());

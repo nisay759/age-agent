@@ -17,6 +17,21 @@ from your idle/lock hook; the daemon only auto-locks on D-Bus signals (logind, S
 The socket lives under `$XDG_RUNTIME_DIR`, which must be set (it is in any logind or systemd
 user session); there is deliberately no `/tmp` fallback.
 
+## Post-quantum keys
+
+An identity file may mix classic (`AGE-SECRET-KEY-1…`) and post-quantum
+(`AGE-SECRET-KEY-PQ-1…`, ML-KEM-768 + X25519) identities, one per line. Clients must know the
+post-quantum type themselves: `age` 1.3 or newer, `rage` 0.13 or newer.
+
+After upgrading age-agent from a version without post-quantum support, run `age-agent stop`
+once so the old daemon exits. After adding a key to the identity file, run
+`age-agent setup --force <identity-file>…` with every file you use: each identity needs its own
+stub. If the agent is unlocked, `setup` locks it, so the next use prompts once and loads the new
+key. When the config gains an identity some other way, decrypting with it fails with "the agent
+was unlocked before this identity was added" until you run `age-agent lock`. Stubs already
+written for classic keys stay valid. Until a store is fully re-encrypted, keep the classic
+identity in the file.
+
 ## Windows
 
 Same commands; the config lives in `%APPDATA%\age-agent\` and the agent listens on
@@ -37,6 +52,11 @@ Same commands; the config lives in `%APPDATA%\age-agent\` and the agent listens 
 Windows tests use). On Windows, `AGE_AGENT_TEST_CLIENT=<path to age.exe>` runs the integration
 tests through the official `age` client instead of the `age` crate.
 
+On Linux, tests that need a program that is not installed (`age`, `rage`, `passage`, and `python3`
+for a pseudo-terminal) are skipped with a note that only `--nocapture` shows. Set
+`AGE_AGENT_REQUIRE_CLIENTS=1` to make them fail instead; use it for any run that is meant to vouch
+for a release.
+
 ## Auditing
 
 `cargo audit` runs against `Cargo.lock`; `.cargo/audit.toml` lists the advisories that are
@@ -55,10 +75,13 @@ cargo +nightly fuzz run stub  -- -max_total_time=300
 
 ## Status
 
-- Linux complete (M1, M2), tested against `age`, `rage` and `passage`.
+- Linux complete (M1, M2), tested against `age` 1.3.2 and 1.4.0, `rage` 0.13.0 and `passage`,
+  with classic X25519 and post-quantum `mlkem768x25519` keys.
 - Windows (M3): named pipe with SID and squatting checks, native credential prompt, session-lock,
-  suspend and log-off auto-lock, detached auto-start. Tested on Windows 11 against `age` 1.3.2
-  and the `age` crate's plugin client.
-- Not yet implemented: macOS, mlkem768x25519, confirm-each-use, logging, CI.
+  suspend and log-off auto-lock, detached auto-start. Tested on Windows 11 against `age` 1.3.2,
+  `rage` 0.13.0 and the `age` crate's plugin client, with classic and post-quantum keys.
+- Adding identities while the agent is unlocked (`setup` locks it; otherwise a clear "run
+  `age-agent lock`" error) is tested on Linux and Windows.
+- Not yet implemented: macOS, confirm-each-use, logging, CI.
 
 The design is in `docs/SPEC.md`.
