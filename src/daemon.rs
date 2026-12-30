@@ -422,15 +422,15 @@ fn on_termination(daemon: Arc<Daemon>) -> io::Result<()> {
 
 /// Runs the daemon in this process until stopped.
 pub fn run(socket: PathBuf, load_config: fn() -> io::Result<Config>) -> io::Result<()> {
+    // LCK-3: without a readable config, whether to watch for screen locks and suspend is
+    // unknown. The watchers start only once, so an agent started anyway would stay unwatched.
+    let cfg = load_config().map_err(|e| io::Error::new(e.kind(), format!("config: {e}")))?;
     // Harden before the socket exists, so no client can ever talk to a dumpable daemon.
     sys::harden_process();
     let listener = sys::Listener::bind(&socket)?;
     let daemon = Arc::new(Daemon::new(socket, load_config));
     on_termination(daemon.clone())?;
-    match load_config() {
-        Ok(cfg) => crate::autolock::spawn(daemon.clone(), cfg.agent.lock_on_screen_lock, cfg.agent.lock_on_suspend),
-        Err(e) => eprintln!("age-agent: auto-lock disabled, bad config: {e}"),
-    }
+    crate::autolock::spawn(daemon.clone(), cfg.agent.lock_on_screen_lock, cfg.agent.lock_on_suspend);
     let d = daemon.clone();
     thread::spawn(move || {
         loop {

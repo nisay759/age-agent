@@ -118,12 +118,16 @@ struct Setup {
 }
 
 fn setup(name: &str, extra_config: &str) -> Option<Setup> {
+    let env = Env::new(name);
+    env.append_config(extra_config);
+    setup_in(env)
+}
+
+fn setup_in(env: Env) -> Option<Setup> {
     if Command::new("dbus-daemon").arg("--version").output().is_err() {
         eprintln!("SKIPPED: dbus-daemon not installed");
         return None;
     }
-    let env = Env::new(name);
-    env.append_config(extra_config);
     let system = start_bus(&env.root.join("system_bus"))?;
     let session = start_bus(&env.root.join("session_bus"))?;
     // logind is up before any user session: serve the fake before the daemon starts, since
@@ -268,6 +272,39 @@ fn sleep_inhibitor_is_held_until_the_wipe() {
     emit(&s.logind, LOGIN_PATH, sleep, "PrepareForSleep", &false);
     wait_for("the inhibitor to be taken again on resume", || s.fake.inhibit_calls().len() >= 2);
     assert!(s.fake.held(1), "inhibitor fd not held after resume");
+}
+
+/// A daemon started with an invalid config would never watch for locks, even once the config is
+/// fixed. It refuses to start, clients say why, and after the fix auto-lock works.
+#[test]
+fn an_invalid_config_never_leaves_a_daemon_without_auto_lock() {
+    let env = Env::new("dbus-badcfg");
+    let config = env.cfg_home.join("age-agent/config.toml");
+    let good = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{good}\n[agent\n")).unwrap();
+    for args in [&["daemon", "--foreground"][..], &["daemon"], &["unlock"]] {
+        let mut child =
+            env.command(AGE_AGENT).args(args).stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        wait_for("age-agent to give up", || child.try_wait().unwrap().is_some());
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && err.contains("config.toml: TOML parse error"), "{args:?}: {err}");
+        assert!(!env.sock().exists(), "{args:?} left a daemon");
+    }
+    let stubs = env.stubs_file().display().to_string();
+    if have("age") {
+        let f = env.root.join("x.age");
+        fs::write(&f, env.ciphertext(b"x")).unwrap();
+        let out = env.client(&["age", "-d", "-i", &stubs, f.to_str().unwrap()]).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && err.contains("config.toml: TOML parse error"), "{err}");
+    }
+
+    fs::write(&config, good).unwrap();
+    let Some(s) = setup_in(env) else { return };
+    s.warm_up();
+    wait_for("the sleep inhibitor", || !s.fake.inhibit_calls().is_empty());
+    assert!(s.fake.held(0));
 }
 
 #[test]

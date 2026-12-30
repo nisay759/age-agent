@@ -201,9 +201,16 @@ impl Connection {
     }
 }
 
+/// Starts a detached daemon. A config it would refuse to start with is reported here: its own
+/// stderr is discarded.
+pub fn start_daemon() -> io::Result<()> {
+    config::Config::load().map_err(|e| io::Error::new(e.kind(), format!("config: {e}")))?;
+    spawn_daemon()
+}
+
 /// Starts `age-agent daemon --foreground` detached from the caller's terminal and process group.
 #[cfg(unix)]
-pub fn start_daemon() -> io::Result<()> {
+fn spawn_daemon() -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     Command::new(sibling_binary("age-agent")?)
         .args(["daemon", "--foreground"])
@@ -219,7 +226,7 @@ pub fn start_daemon() -> io::Result<()> {
 /// (so the caller's Ctrl-C does not reach it) and, where the caller's job allows, outside
 /// the caller's job (so closing a terminal that kills its job does not take it along).
 #[cfg(windows)]
-pub fn start_daemon() -> io::Result<()> {
+fn spawn_daemon() -> io::Result<()> {
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;

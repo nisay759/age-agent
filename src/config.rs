@@ -64,8 +64,10 @@ impl Default for PromptConfig {
 
 impl Config {
     pub fn load() -> io::Result<Self> {
-        match fs::read_to_string(config_path()?) {
-            Ok(s) => toml::from_str(&s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        let path = config_path()?;
+        match fs::read_to_string(&path) {
+            Ok(s) => toml::from_str(&s)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display()))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
         }
