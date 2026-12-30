@@ -213,42 +213,66 @@ impl Daemon {
     fn unlock(&self, passphrase: &SecretString, timeout_s: Option<u64>, epoch: Option<u64>) -> Response {
         let locks = self.state().locks; // read before queueing behind another unlock
         let _gate = self.unlock_gate.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(resp) = self.try_unlock(passphrase, timeout_s, epoch, locks) {
+                return resp;
+            }
+        }
+    }
+
+    /// Loads the identities the config lists and installs them; `None` when `setup` replaced
+    /// the config meanwhile.
+    fn try_unlock(
+        &self,
+        passphrase: &SecretString,
+        timeout_s: Option<u64>,
+        epoch: Option<u64>,
+        locks: u64,
+    ) -> Option<Response> {
         let cfg = match (self.load_config)() {
             Ok(c) => c,
-            Err(e) => return Response::error("internal", format!("config: {e}")),
+            Err(e) => return Some(Response::error("internal", format!("config: {e}"))),
         };
         if cfg.identities.is_empty() {
-            return Response::error("no_identities", "no identity files configured; run `age-agent setup`");
+            return Some(Response::error("no_identities", "no identity files configured; run `age-agent setup`"));
         }
         let (idle, max) = match (cfg.idle_timeout(), cfg.max_lifetime()) {
             (Ok(i), Ok(m)) => (timeout_s.map_or(i, Duration::from_secs), m),
-            (Err(e), _) | (_, Err(e)) => return Response::error("internal", format!("config: {e}")),
+            (Err(e), _) | (_, Err(e)) => return Some(Response::error("internal", format!("config: {e}"))),
         };
         let mut paths = Vec::with_capacity(cfg.identities.len());
         for entry in &cfg.identities {
             match config::expand_tilde(&entry.file) {
                 Ok(p) => paths.push(p),
-                Err(e) => return Response::error("internal", e.to_string()),
+                Err(e) => return Some(Response::error("internal", e.to_string())),
             }
         }
         // One exactly-sized allocation for every file (plain files ignore the passphrase).
         let all = match identities::load_all(&paths, Some(passphrase)) {
             Ok(all) => all,
-            Err(LoadError::BadPassphrase) => return Response::error("bad_passphrase", "wrong passphrase"),
-            Err(e) => return Response::error("internal", e.to_string()),
+            Err(LoadError::BadPassphrase) => return Some(Response::error("bad_passphrase", "wrong passphrase")),
+            Err(e) => return Some(Response::error("internal", e.to_string())),
         };
         if all.is_empty() {
-            return Response::error("no_identities", "the configured identity files hold no identities");
+            return Some(Response::error("no_identities", "the configured identity files hold no identities"));
         }
         let mut inner = self.state();
         // Checked after the scrypt work, so a lock during either the prompt or the
         // decryption cancels this unlock. Without an epoch, other unlocks do not.
         if inner.locks != locks || epoch.is_some_and(|e| e != inner.epoch) {
-            return Response::error("cancelled", "the agent was locked or unlocked while prompting");
+            return Some(Response::error("cancelled", "the agent was locked or unlocked while prompting"));
+        }
+        // SET-2: `setup` writes the config, then locks the agent if it is unlocked. Reading the
+        // config again under the state lock leaves no gap: either the new one is seen here, or
+        // `setup` sees this session and locks it.
+        match (self.load_config)() {
+            Ok(now) if now.identities != cfg.identities => return None,
+            Ok(_) => {}
+            Err(e) => return Some(Response::error("internal", format!("config: {e}"))),
         }
         self.set_session(&mut inner, Some(Session::new(all, Instant::now(), idle, max)));
         inner.config_refs = config_refs(&cfg);
-        Response::ok()
+        Some(Response::ok())
     }
 
     fn unwrap(&self, refs: &[String], stanzas: &[protocol::WireStanza]) -> Response {

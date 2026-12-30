@@ -107,3 +107,21 @@ fn concurrent_unlocks_without_an_epoch_both_succeed() {
     assert_eq!(second.join().unwrap(), Response::ok());
     remove(&config);
 }
+
+/// SET-2: `setup` finds the agent locked, so it sends no lock; the pending unlock must notice
+/// the new config by itself.
+#[test]
+fn an_unlock_overlapped_by_setup_loads_the_new_identities() {
+    let ((old, _), (new, recipient)) = (identity("old"), identity("new"));
+    let (d, loader) = daemon!(old.clone());
+    let epoch = status(&d).epoch;
+    let pending = unlock(&d, Some(epoch));
+    loader.barrier.wait();
+    *loader.config.lock().unwrap() = Some(new.clone());
+    assert!(status(&d).locked);
+    loader.barrier.wait();
+    assert_eq!(pending.join().unwrap(), Response::ok());
+    assert_eq!(status(&d).recipients, [recipient]);
+    remove(&old);
+    remove(&new);
+}

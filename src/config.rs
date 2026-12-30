@@ -16,7 +16,7 @@ pub struct Config {
     pub prompt: PromptConfig,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct IdentityEntry {
     pub file: String,
     /// Hex stub references, written by setup.
