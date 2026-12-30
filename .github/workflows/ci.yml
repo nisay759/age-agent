@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1" # new advisories appear without a commit
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  AGE_VERSION: v1.3.2
+  RAGE_VERSION: v0.13.0
+  PASSAGE_COMMIT: 4e4c5ae14be91833791d45608f50868175c1490f
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y dbus-daemon python3 tree
+      - name: Install age, rage and passage
+        run: |
+          mkdir -p "$RUNNER_TEMP/clients" ~/.local/bin && cd "$RUNNER_TEMP/clients"
+          curl -sSfLo age.tgz "https://github.com/FiloSottile/age/releases/download/$AGE_VERSION/age-$AGE_VERSION-linux-amd64.tar.gz"
+          curl -sSfLo rage.tgz "https://github.com/str4d/rage/releases/download/$RAGE_VERSION/rage-$RAGE_VERSION-x86_64-linux.tar.gz"
+          curl -sSfLo passage "https://raw.githubusercontent.com/FiloSottile/passage/$PASSAGE_COMMIT/src/password-store.sh"
+          sha256sum -c <<'SUMS'
+          cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10  age.tgz
+          b1b17f1be957953f92540527cbf1deca282a58cba780221d5762483580d4a7af  rage.tgz
+          1a6394cb946fe469c2a6c4442cbaa2d0d144e09a43ea3d98ad92d482685cbb29  passage
+          SUMS
+          tar xzf age.tgz && tar xzf rage.tgz
+          install age/age age/age-keygen rage/rage rage/rage-keygen passage ~/.local/bin/
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: cargo test --locked -- --nocapture
+        env:
+          AGE_AGENT_REQUIRE_CLIENTS: 1
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c clippy && rustup default stable
+        shell: bash
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Install age
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfLo age.zip "https://github.com/FiloSottile/age/releases/download/$AGE_VERSION/age-$AGE_VERSION-windows-amd64.zip"
+          echo "f48d8f8f9ebe903ab5027ed067652f2cc1db94bc206976430133b905dcd8e8c7  age.zip" | sha256sum -c
+          7z x age.zip
+      - name: Windows tests through the real age client
+        shell: pwsh
+        run: |
+          $env:AGE_AGENT_TEST_CLIENT = "$env:RUNNER_TEMP\age\age.exe"
+          cargo test --locked --test windows
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup default stable
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo install --locked cargo-audit@0.23.0 cargo-deny@0.22.3
+      - run: cargo audit
+      - run: cargo deny check licenses bans sources
