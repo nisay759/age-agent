@@ -367,6 +367,40 @@ fn config_flags_turn_triggers_off() {
     assert!(!env.locked());
 }
 
+/// LCK-3: a daemon started with an invalid config would never watch for locks, even once the
+/// config is fixed. It refuses to start, clients say why, and after the fix auto-lock works.
+#[test]
+fn an_invalid_config_never_leaves_a_daemon_without_auto_lock() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK};
+    let env = Env::new("badcfg");
+    let file = env.encrypted("fixed");
+    let config = env.cfg_home.join("age-agent/config.toml");
+    let good = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{good}\n[agent\n")).unwrap();
+
+    let refused = |mut c: Command, how: &str| {
+        let mut child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let status = exits_within(&mut child, Duration::from_secs(10)).unwrap_or_else(|| panic!("{how} did not exit"));
+        let mut err = String::new();
+        child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+        assert!(!status.success() && err.contains("config.toml: TOML parse error"), "{how}: {err}");
+        assert!(Connection::connect_to(env.pipe.clone()).is_err(), "{how} left a daemon");
+    };
+    for args in [&["daemon", "--foreground"][..], &["daemon"], &["unlock"]] {
+        let mut c = env.command(AGE_AGENT);
+        c.args(args);
+        refused(c, &args.join(" "));
+    }
+    refused(env.decrypt_cmd(&file), "a decryption");
+    assert_eq!(env.prompts(), 0);
+
+    fs::write(&config, good).unwrap();
+    assert_eq!(ok_stdout(env.decrypt(&file)), "fixed");
+    assert!(!env.locked());
+    env.send(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
+    wait_for("lock on session lock", Duration::from_secs(1), || env.locked());
+}
+
 #[test]
 fn second_daemon_refuses_to_start_and_stop_exits() {
     let env = Env::new("dmn2");
