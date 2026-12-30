@@ -127,8 +127,7 @@ impl Staged {
     }
 
     pub fn commit(self) -> io::Result<()> {
-        fs::rename(&self.tmp, &self.dest)
-            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", self.dest.display())))
+        fs::rename(&self.tmp, &self.dest).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", self.dest.display())))
     }
 }
 
@@ -183,9 +182,9 @@ pub fn stub_file_path() -> io::Result<PathBuf> {
 pub fn socket_path() -> io::Result<PathBuf> {
     let mut name = format!(r"\\.\pipe\age-agent-{}", crate::sys::current_sid()?);
     if let Some(inst) = env::var_os("AGE_AGENT_INSTANCE").filter(|i| !i.is_empty()) {
-        let inst = inst.to_str().filter(|i| {
-            i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        });
+        let inst = inst
+            .to_str()
+            .filter(|i| i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
         let inst = inst.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid AGE_AGENT_INSTANCE"))?;
         name = format!("{name}-{inst}");
     }

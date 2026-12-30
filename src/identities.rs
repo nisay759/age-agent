@@ -30,7 +30,9 @@ impl Identity {
         if is("AGE-SECRET-KEY-PQ-1") {
             pq::Identity::from_str(line).map(Self::Pq).map_err(|e| format!("invalid AGE-SECRET-KEY-PQ-1 identity: {e}"))
         } else if is("AGE-SECRET-KEY-1") {
-            x25519::Identity::from_str(line).map(Self::X25519).map_err(|e| format!("invalid AGE-SECRET-KEY-1 identity: {e}"))
+            x25519::Identity::from_str(line)
+                .map(Self::X25519)
+                .map_err(|e| format!("invalid AGE-SECRET-KEY-1 identity: {e}"))
         } else if is("AGE-PLUGIN-") {
             Err("unsupported identity: AGE-PLUGIN- (plugin identities cannot be cached)".into())
         } else if is("AGE-SECRET-KEY-") {
@@ -114,12 +116,10 @@ pub fn read(path: &Path, passphrase: Option<&SecretString>) -> Result<Plaintext,
     let reader = age::armor::ArmoredReader::new(data.as_slice());
     let decryptor = Decryptor::new(reader).map_err(|e| other(&e))?;
     let scrypt = age::scrypt::Identity::new(SecretString::from(pass.expose_secret().to_owned()));
-    let mut stream = decryptor
-        .decrypt(std::iter::once(&scrypt as &dyn age::Identity))
-        .map_err(|e| match e {
-            age::DecryptError::DecryptionFailed | age::DecryptError::KeyDecryptionFailed => LoadError::BadPassphrase,
-            e => other(&e),
-        })?;
+    let mut stream = decryptor.decrypt(std::iter::once(&scrypt as &dyn age::Identity)).map_err(|e| match e {
+        age::DecryptError::DecryptionFailed | age::DecryptError::KeyDecryptionFailed => LoadError::BadPassphrase,
+        e => other(&e),
+    })?;
     // Sized up front: the plaintext is always shorter than the ciphertext, so `read_to_end`
     // never grows the buffer and leaves no partial copy of the decrypted text behind.
     let mut out = Zeroizing::new(Vec::with_capacity(data.len()));

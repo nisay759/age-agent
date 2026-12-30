@@ -28,7 +28,11 @@ fn bin_dir() -> PathBuf {
 /// `cargo test` builds the examples next to the binaries.
 fn example(name: &str) -> PathBuf {
     let p = bin_dir().join("examples").join(format!("{name}.exe"));
-    assert!(p.exists(), "{} missing: run `cargo test` (which builds examples), not `--test windows` alone", p.display());
+    assert!(
+        p.exists(),
+        "{} missing: run `cargo test` (which builds examples), not `--test windows` alone",
+        p.display()
+    );
     p
 }
 
@@ -66,7 +70,8 @@ impl Env {
         let recipient = id.to_public();
         let pq_id = pq::Identity::generate();
         let pq = pq_id.to_public();
-        let secrets = format!("{}\n# post-quantum\n{}\n", id.to_string().expose_secret(), pq_id.to_string().expose_secret());
+        let secrets =
+            format!("{}\n# post-quantum\n{}\n", id.to_string().expose_secret(), pq_id.to_string().expose_secret());
         let e = Encryptor::with_user_passphrase(SecretString::from(PASSPHRASE.to_owned()));
         let mut buf = Vec::new();
         let mut w = e.wrap_output(&mut buf).unwrap();
@@ -94,7 +99,11 @@ impl Env {
         .unwrap();
         fs::write(
             cfg_home.join("age-agent/identities.txt"),
-            format!("# recipient: {recipient}\n{}\n# recipient: {pq}\n{}\n", stub::encode(&reference), stub::encode(&pq_ref)),
+            format!(
+                "# recipient: {recipient}\n{}\n# recipient: {pq}\n{}\n",
+                stub::encode(&reference),
+                stub::encode(&pq_ref)
+            ),
         )
         .unwrap();
         let instance = format!("test-{name}-{}", std::process::id());
@@ -302,7 +311,8 @@ fn concurrent_decryptions_share_one_prompt() {
     let _d = env.spawn_daemon();
     fs::write(env.fixtures.join("delay"), "2").unwrap();
     let file = env.encrypted("together");
-    let children: Vec<_> = (0..5).map(|_| env.decrypt_cmd(&file).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).collect();
+    let children: Vec<_> =
+        (0..5).map(|_| env.decrypt_cmd(&file).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).collect();
     for c in children {
         assert_eq!(ok_stdout(c.wait_with_output().unwrap()), "together");
     }
@@ -425,7 +435,9 @@ fn squatted_pipe_is_detected() {
     let env = Env::new("squat");
     let name = wide(&env.pipe.display().to_string());
     // SAFETY: valid name; default security; closed below.
-    let squatter = unsafe { CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 4, 4096, 4096, 0, std::ptr::null()) };
+    let squatter = unsafe {
+        CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 4, 4096, 4096, 0, std::ptr::null())
+    };
     assert_ne!(squatter, INVALID_HANDLE_VALUE);
 
     let mut d = env.command(AGE_AGENT).args(["daemon", "--foreground"]).stderr(Stdio::piped()).spawn().unwrap();
@@ -463,6 +475,28 @@ fn hostile_protocol_input_is_rejected_and_daemon_survives() {
     assert!(env.connect().status().unwrap().locked, "daemon still serves");
 }
 
+/// `SeDebugPrivilege` opens any process whatever its DACL says. Administrators are out of scope,
+/// but PowerShell enables it for its children, as on the CI runners. Does nothing without it.
+fn drop_debug_privilege() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME, TOKEN_ADJUST_PRIVILEGES,
+        TOKEN_PRIVILEGES,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut debug = LUID_AND_ATTRIBUTES::default(); // no attributes: disabled
+    let mut token = std::ptr::null_mut();
+    // SAFETY: a constant name, valid out-pointers, and a token handle that we own once opened.
+    unsafe {
+        assert_ne!(LookupPrivilegeValueW(std::ptr::null(), SE_DEBUG_NAME, &mut debug.Luid), 0);
+        assert_ne!(OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token), 0);
+        let token = OwnedHandle::from_raw_handle(token);
+        let new = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [debug] };
+        let ok = AdjustTokenPrivileges(token.as_raw_handle(), 0, &new, 0, std::ptr::null_mut(), std::ptr::null_mut());
+        assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+    }
+}
+
 /// SEC-2: same-user processes may query and terminate the daemon, not read its memory.
 #[test]
 fn daemon_memory_is_not_readable_by_same_user_processes() {
@@ -470,6 +504,7 @@ fn daemon_memory_is_not_readable_by_same_user_processes() {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ, PROCESS_VM_WRITE,
     };
+    drop_debug_privilege();
     let env = Env::new("dacl");
     let d = env.spawn_daemon();
     env.unlock();
@@ -492,7 +527,8 @@ fn daemon_memory_is_not_readable_by_same_user_processes() {
 /// would open the credential dialog).
 #[test]
 fn native_pinentry_speaks_assuan() {
-    let mut p = Command::new(AGE_AGENT).arg("native-pinentry").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut p =
+        Command::new(AGE_AGENT).arg("native-pinentry").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut stdin = p.stdin.take().unwrap();
     let mut out = BufReader::new(p.stdout.take().unwrap());
     let mut line = String::new();
@@ -628,7 +664,10 @@ fn identities_added_while_unlocked() {
     let file = env.encrypted_to("second", &[second], "second");
     let out = env.decrypt(&file);
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(!out.status.success() && err.contains("unlocked before this identity was added; run `age-agent lock`"), "{err}");
+    assert!(
+        !out.status.success() && err.contains("unlocked before this identity was added; run `age-agent lock`"),
+        "{err}"
+    );
     assert_eq!(env.prompts(), 0);
     // The advice in the message works: one prompt, then the new identity is there.
     assert!(env.command(AGE_AGENT).arg("lock").status().unwrap().success());

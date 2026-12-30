@@ -64,7 +64,8 @@ for a release.
 ## Auditing
 
 `cargo audit` runs against `Cargo.lock`; `.cargo/audit.toml` lists the advisories that are
-known not to be reachable from this code, each with the reason.
+known not to be reachable from this code, each with the reason. `cargo deny check licenses bans
+sources` applies `deny.toml`. CI runs both, and the tests on Linux and Windows.
 
 ## Fuzzing
 
@@ -86,6 +87,6 @@ cargo +nightly fuzz run stub  -- -max_total_time=300
   `rage` 0.13.0 and the `age` crate's plugin client, with classic and post-quantum keys.
 - Adding identities while the agent is unlocked (`setup` locks it; otherwise a clear "run
   `age-agent lock`" error) is tested on Linux and Windows.
-- Not yet implemented: macOS, confirm-each-use, logging, CI.
+- Not yet implemented: macOS, confirm-each-use, logging.
 
 The design is in `docs/SPEC.md`.

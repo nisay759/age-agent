@@ -39,8 +39,13 @@ fn nothing_secret_ever_touches_disk() {
 
     let pq = e.pq.as_ref().unwrap();
     // The at-rest file legitimately holds the (encrypted) key; the needles are plaintext forms.
-    let needles = vec![e.secret_key.clone().into_bytes(), PASSPHRASE.as_bytes().to_vec(), b"AGE-SECRET-KEY-1".to_vec(),
-        pq.secret_key.clone().into_bytes(), b"AGE-SECRET-KEY-PQ-1".to_vec()];
+    let needles = vec![
+        e.secret_key.clone().into_bytes(),
+        PASSPHRASE.as_bytes().to_vec(),
+        b"AGE-SECRET-KEY-1".to_vec(),
+        pq.secret_key.clone().into_bytes(),
+        b"AGE-SECRET-KEY-PQ-1".to_vec(),
+    ];
     let roots = vec![e.home.clone(), e.run.clone()];
     let hits = Arc::new(Mutex::new(Vec::new()));
     let stop = Arc::new(AtomicBool::new(false));

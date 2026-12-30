@@ -112,10 +112,7 @@ impl Env {
             stubs += &format!("# recipient: {}\n{}\n", p.recipient, p.stub);
         }
         fs::write(cfg_home.join("age-agent/identities.txt"), stubs).unwrap();
-        Env {
-            stub, pq,
-            root, home, cfg_home, run, fixtures, secret_key, recipient, pass_file, pinentry_log,
-        }
+        Env { stub, pq, root, home, cfg_home, run, fixtures, secret_key, recipient, pass_file, pinentry_log }
     }
 
     /// The plugin identity file `setup` would have written.

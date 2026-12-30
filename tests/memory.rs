@@ -23,7 +23,8 @@ use base64::{Engine, engine::general_purpose::STANDARD as B64};
 /// A fixed test identity. Both forms are constants in read-only memory, so this harness
 /// itself never leaves a copy of the needle in writable memory.
 const RAW_KEY: [u8; 32] = [
-    0x50, 0x79, 0xa8, 0xc7, 0xb1, 0xd9, 0x7f, 0x8b, 0xf6, 0xf9, 0x44, 0xd4, 0x5d, 0xf6, 0x0f, 0xeb, 0x12, 0x65, 0xfa, 0xb8, 0x73, 0xf2, 0xa0, 0x58, 0x20, 0x0b, 0x32, 0xf2, 0x78, 0x20, 0xc0, 0x7c,
+    0x50, 0x79, 0xa8, 0xc7, 0xb1, 0xd9, 0x7f, 0x8b, 0xf6, 0xf9, 0x44, 0xd4, 0x5d, 0xf6, 0x0f, 0xeb, 0x12, 0x65, 0xfa,
+    0xb8, 0x73, 0xf2, 0xa0, 0x58, 0x20, 0x0b, 0x32, 0xf2, 0x78, 0x20, 0xc0, 0x7c,
 ];
 const SECRET_LINE: &str = "AGE-SECRET-KEY-12PU633A3M9LCHAHEGN29MAS0AVFXT74CW0E2QKPQPVE0Y7PQCP7QT65ZWP";
 
@@ -32,18 +33,22 @@ const SECRET_LINE: &str = "AGE-SECRET-KEY-12PU633A3M9LCHAHEGN29MAS0AVFXT74CW0E2Q
 /// keys it expands to while parsing and unwrapping. Either is as sensitive as its half of the
 /// seed, and neither is ever stored.
 const PQ_SEED: [u8; 32] = [
-    0x5d, 0x87, 0xf3, 0x07, 0xca, 0x85, 0x79, 0x5b, 0xea, 0x11, 0x0c, 0x4e, 0xd6, 0xb1, 0x22, 0xb5, 0x67, 0x64, 0xe3, 0x25, 0xea, 0xe6, 0xa7, 0xf9, 0xae, 0x2d, 0xd3, 0x46, 0x34, 0x4f, 0xde, 0x08,
+    0x5d, 0x87, 0xf3, 0x07, 0xca, 0x85, 0x79, 0x5b, 0xea, 0x11, 0x0c, 0x4e, 0xd6, 0xb1, 0x22, 0xb5, 0x67, 0x64, 0xe3,
+    0x25, 0xea, 0xe6, 0xa7, 0xf9, 0xae, 0x2d, 0xd3, 0x46, 0x34, 0x4f, 0xde, 0x08,
 ];
 const PQ_MLKEM_D: [u8; 32] = [
-    0x4c, 0x1e, 0xfd, 0x8b, 0x45, 0xfa, 0xb2, 0x2f, 0x7a, 0x41, 0x24, 0xa3, 0x6c, 0xd7, 0x7e, 0x85, 0x04, 0x3f, 0xa3, 0xb7, 0x3a, 0x0d, 0xc1, 0x05, 0xc9, 0x73, 0xf9, 0xa0, 0xb6, 0x66, 0x65, 0x5b,
+    0x4c, 0x1e, 0xfd, 0x8b, 0x45, 0xfa, 0xb2, 0x2f, 0x7a, 0x41, 0x24, 0xa3, 0x6c, 0xd7, 0x7e, 0x85, 0x04, 0x3f, 0xa3,
+    0xb7, 0x3a, 0x0d, 0xc1, 0x05, 0xc9, 0x73, 0xf9, 0xa0, 0xb6, 0x66, 0x65, 0x5b,
 ];
 const PQ_X25519: [u8; 32] = [
-    0xd5, 0xeb, 0xb3, 0x0c, 0x2c, 0x20, 0x5b, 0x80, 0x6d, 0xc9, 0x73, 0xfa, 0x6d, 0xfd, 0x08, 0xfa, 0xcc, 0x08, 0xbf, 0x97, 0x54, 0x9f, 0xcb, 0xf8, 0x96, 0xb4, 0xc1, 0x2d, 0x3f, 0x6b, 0xa8, 0xc4,
+    0xd5, 0xeb, 0xb3, 0x0c, 0x2c, 0x20, 0x5b, 0x80, 0x6d, 0xc9, 0x73, 0xfa, 0x6d, 0xfd, 0x08, 0xfa, 0xcc, 0x08, 0xbf,
+    0x97, 0x54, 0x9f, 0xcb, 0xf8, 0x96, 0xb4, 0xc1, 0x2d, 0x3f, 0x6b, 0xa8, 0xc4,
 ];
 /// The first 16 coefficients of ML-KEM's secret vector ŝ for that key (FIPS 203, computed
 /// independently), as the little-endian `u16`s the `ml-kem` crate holds on the heap.
 const PQ_MLKEM_S: [u8; 32] = [
-    0xd7, 0x0a, 0xea, 0x0a, 0xba, 0x0b, 0x7e, 0x04, 0x0b, 0x0c, 0x24, 0x05, 0xea, 0x04, 0xdd, 0x0c, 0x02, 0x08, 0xce, 0x03, 0x5e, 0x08, 0xeb, 0x06, 0x0f, 0x00, 0x5d, 0x06, 0xc5, 0x09, 0xb7, 0x00,
+    0xd7, 0x0a, 0xea, 0x0a, 0xba, 0x0b, 0x7e, 0x04, 0x0b, 0x0c, 0x24, 0x05, 0xea, 0x04, 0xdd, 0x0c, 0x02, 0x08, 0xce,
+    0x03, 0x5e, 0x08, 0xeb, 0x06, 0x0f, 0x00, 0x5d, 0x06, 0xc5, 0x09, 0xb7, 0x00,
 ];
 const PQ_SECRET_LINE: &str = "AGE-SECRET-KEY-PQ-1TKRLXP72S4U4H6S3P38DDVFZK4NKFCE9ATN207DW9HF5VDZ0MCYQJ2NAC6";
 const PASSPHRASE: &str = "memory-test-passphrase-3f9c";
@@ -95,8 +100,8 @@ impl Memory {
     /// sections. Guard pages cannot be read and hold nothing yet.
     fn regions(&self) -> Vec<(usize, usize)> {
         use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
-            PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
+            MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
+            PAGE_GUARD, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
         };
         const WRITABLE: u32 = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
         let (mut out, mut pos) = (Vec::new(), 0usize);
@@ -107,7 +112,8 @@ impl Memory {
                 return out; // past the last user-mode address
             }
             let (start, end) = (m.BaseAddress as usize, m.BaseAddress as usize + m.RegionSize);
-            if m.State == MEM_COMMIT && m.Type != MEM_MAPPED && m.Protect & WRITABLE != 0 && m.Protect & PAGE_GUARD == 0 {
+            if m.State == MEM_COMMIT && m.Type != MEM_MAPPED && m.Protect & WRITABLE != 0 && m.Protect & PAGE_GUARD == 0
+            {
                 out.push((start, end));
             }
             pos = end;
@@ -118,7 +124,15 @@ impl Memory {
         use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
         // SAFETY: `buf` is valid for its length; an unreadable source fails instead of faulting.
-        unsafe { ReadProcessMemory(GetCurrentProcess(), pos as *const _, buf.as_mut_ptr().cast(), buf.len(), std::ptr::null_mut()) != 0 }
+        unsafe {
+            ReadProcessMemory(
+                GetCurrentProcess(),
+                pos as *const _,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                std::ptr::null_mut(),
+            ) != 0
+        }
     }
 }
 
@@ -215,8 +229,14 @@ fn only_the_locked_vector_holds_the_keys() {
     }
     let mut sc = Scanner::new();
     let needles = [
-        SECRETS[0].1, SECRETS[1].1, SECRETS[2].1, SECRETS[3].1, SECRETS[4].1, SECRETS[5].1,
-        SECRET_LINE.as_bytes(), PQ_SECRET_LINE.as_bytes(),
+        SECRETS[0].1,
+        SECRETS[1].1,
+        SECRETS[2].1,
+        SECRETS[3].1,
+        SECRETS[4].1,
+        SECRETS[5].1,
+        SECRET_LINE.as_bytes(),
+        PQ_SECRET_LINE.as_bytes(),
     ];
     // The encryptor above buffered the plaintext; whatever it left is this harness's noise,
     // measured here so only the daemon path's additions are judged below.
@@ -261,7 +281,8 @@ fn only_the_locked_vector_holds_the_keys() {
             ..Config::default()
         })
         .unwrap();
-    let daemon: &Daemon = Box::leak(Box::new(Daemon::new(dir.join("unused.sock"), || Ok(CONFIG.get().unwrap().clone()))));
+    let daemon: &Daemon =
+        Box::leak(Box::new(Daemon::new(dir.join("unused.sock"), || Ok(CONFIG.get().unwrap().clone()))));
     let unlock = Request::Unlock { passphrase: SecretString::from(PASSPHRASE), timeout_s: None, epoch: None };
     assert_eq!(on_live_thread(move || daemon.handle(unlock)), Response::ok());
     let recipients = daemon.status(Instant::now()).recipients;
@@ -274,9 +295,12 @@ fn only_the_locked_vector_holds_the_keys() {
     for r in to {
         let file_key = FileKey::new(Box::new([7; 16]));
         let stanzas = r.wrap_file_key(&file_key).unwrap().0;
-        let stanzas = stanzas.into_iter().map(|s| WireStanza { kind: s.tag, args: s.args, body: B64.encode(&s.body) }).collect();
+        let stanzas =
+            stanzas.into_iter().map(|s| WireStanza { kind: s.tag, args: s.args, body: B64.encode(&s.body) }).collect();
         let req = Request::Unwrap { refs: refs.clone(), stanzas };
-        let Response::FileKey { file_key: got } = on_live_thread(move || daemon.handle(req)) else { panic!("unwrap failed") };
+        let Response::FileKey { file_key: got } = on_live_thread(move || daemon.handle(req)) else {
+            panic!("unwrap failed")
+        };
         assert_eq!(*got, B64.encode(file_key.expose_secret()));
         check("after an unwrap", true);
     }
