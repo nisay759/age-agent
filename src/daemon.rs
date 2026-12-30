@@ -74,6 +74,9 @@ pub struct Inner {
     session: Option<Session>,
     /// Bumped on every lock and unlock; waiters and epoch-bound unlocks key off it.
     epoch: u64,
+    /// Bumped on every explicit or automatic lock (not on expiry): an unlock that was already
+    /// under way when it moved is cancelled, whether or not the client sent an epoch.
+    locks: u64,
     /// Whether some connection holds the prompt claim.
     prompting: bool,
     /// The references the config listed at the last unlock; one listed since then is `stale`.
@@ -91,7 +94,7 @@ pub struct Daemon {
 
 impl Daemon {
     pub fn new(socket: PathBuf, load_config: fn() -> io::Result<Config>) -> Self {
-        let inner = Inner { session: None, epoch: 0, prompting: false, config_refs: vec![] };
+        let inner = Inner { session: None, epoch: 0, locks: 0, prompting: false, config_refs: vec![] };
         Self { state: Mutex::new(inner), changed: Condvar::new(), unlock_gate: Mutex::new(()), load_config, socket }
     }
 
@@ -114,6 +117,7 @@ impl Daemon {
     /// an already locked agent still bumps the epoch, so `lock` always cancels prompts.
     pub fn lock(&self) {
         let mut inner = self.state();
+        inner.locks += 1;
         self.set_session(&mut inner, None);
     }
 
@@ -207,6 +211,7 @@ impl Daemon {
     }
 
     fn unlock(&self, passphrase: &SecretString, timeout_s: Option<u64>, epoch: Option<u64>) -> Response {
+        let locks = self.state().locks; // read before queueing behind another unlock
         let _gate = self.unlock_gate.lock().unwrap_or_else(|e| e.into_inner());
         let cfg = match (self.load_config)() {
             Ok(c) => c,
@@ -237,8 +242,8 @@ impl Daemon {
         }
         let mut inner = self.state();
         // Checked after the scrypt work, so a lock during either the prompt or the
-        // decryption cancels this unlock.
-        if epoch.is_some_and(|e| e != inner.epoch) {
+        // decryption cancels this unlock. Without an epoch, other unlocks do not.
+        if inner.locks != locks || epoch.is_some_and(|e| e != inner.epoch) {
             return Response::error("cancelled", "the agent was locked or unlocked while prompting");
         }
         self.set_session(&mut inner, Some(Session::new(all, Instant::now(), idle, max)));
